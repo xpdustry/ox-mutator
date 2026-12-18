@@ -1,0 +1,2 @@
+# Fixtures and mutant offsets assume LF, also on Windows checkouts
+* text=auto eol=lf

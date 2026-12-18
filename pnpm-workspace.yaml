@@ -1,0 +1,3 @@
+# A fixture with its own Vitest 4, to run ox-mutator against the oldest Vitest it supports.
+packages:
+  - test/fixtures/vitest4

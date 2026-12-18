@@ -1,0 +1,9 @@
+{
+  "name": "ox-mutator-fixture-vitest4",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "vite": "8.3.7",
+    "vitest": "4.1.11"
+  }
+}
