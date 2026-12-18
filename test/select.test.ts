@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "pathe";
+import { join, normalize } from "pathe";
 
 import { afterAll, describe, expect, it } from "vitest";
 
@@ -51,7 +51,8 @@ describe("parseDiff", () => {
 });
 
 describe("changedSince", () => {
-  const repo = mkdtempSync(join(tmpdir(), "ox-mutator-git-"));
+  // The long path git reports: Windows runners have TEMP as a short 8.3 path (RUNNER~1).
+  const repo = normalize(realpathSync.native(mkdtempSync(join(tmpdir(), "ox-mutator-git-"))));
   afterAll(() => rmSync(repo, { recursive: true, force: true }));
   const git = (...args: string[]) =>
     execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: repo });
