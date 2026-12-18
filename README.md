@@ -6,19 +6,16 @@ ox-mutator makes small changes to your code (`<` to `<=`, `true` to `false`, dro
 
 ## Install
 
-ox-mutator is not on npm yet. Install it directly from GitHub:
-
-```sh
-pnpm add -D github:xpdustry/ox-mutator
-```
-
-pnpm builds it on install, which it only does for packages you allow. If it stops with
-`ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED`, add the package it names to `allowBuilds` in your
-`pnpm-workspace.yaml`, without the `#<commit>` suffix so updates stay allowed, and install again:
+ox-mutator is not on npm yet. Install it directly from GitHub. pnpm builds it on install, which
+it only does for packages you allow, so first add it to `allowBuilds` in your `pnpm-workspace.yaml`:
 
 ```yaml
 allowBuilds:
-  ox-mutator@<the URL pnpm prints>: true
+  ox-mutator@git+https://github.com/xpdustry/ox-mutator.git: true
+```
+
+```sh
+pnpm add -D github:xpdustry/ox-mutator
 ```
 
 Requirements:
