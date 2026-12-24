@@ -1,6 +1,7 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "pathe";
+import { join, normalize } from "pathe";
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -41,8 +42,8 @@ describe("typecheckSurvivors", () => {
       'levels.ts: "low" -> ""': "compiles",
       'levels.ts: "high" -> ""': "TS2322",
     });
-    // The batch, then each of the three; the errors are in the importer.
-    expect(result.runs).toBe(4);
+    // The batch, each of the three, then the project unmutated; the errors are in the importer.
+    expect(result.runs).toBe(5);
     expect([...result.errors.values()].every((error) => error.includes("src/top.ts"))).toBe(true);
   });
 
@@ -52,6 +53,109 @@ describe("typecheckSurvivors", () => {
     const alone = await Promise.all(mutants.map(async (mutant) => (await verdicts([mutant])).named));
     expect(batched.named).toEqual(Object.assign({}, ...alone));
     expect(batched.named["counter.ts: this.count + 1 -> this.count - 1"]).toBe("compiles");
+  });
+
+  it("still checks the types of a batch when some of its mutants don't parse", async () => {
+    const mutants = mutantsOf(["src/steps.ts", "src/more-steps.ts", "src/mode.ts"]);
+    const { result, named } = await verdicts(mutants);
+    expect(named["steps.ts: !(yield* ready()) -> yield* ready()"]).toBe("TS1109");
+    expect(named["more-steps.ts: !(yield* ready()) -> yield* ready()"]).toBe("TS1109");
+    // In a file with a mutant that doesn't parse, and in one without.
+    expect(named['steps.ts: "slow" -> ""']).toBe("TS2322");
+    expect(named['mode.ts: "slow" -> ""']).toBe("TS2322");
+    expect(named["mode.ts: asked > limit -> true"]).toBe("compiles");
+    // The syntax errors all come at once: a run for them, and one for the types.
+    expect(result.runs).toBe(2);
+    const alone = await Promise.all(mutants.map(async (mutant) => (await verdicts([mutant])).named));
+    expect(named).toEqual(Object.assign({}, ...alone));
+  });
+
+  describe("in a project of its own", () => {
+    const tsc = `node "${join(import.meta.dirname, "../node_modules/typescript/bin/tsc")}"`;
+    let repository = "";
+    beforeEach(() => {
+      // The long path git reports: Windows runners have TEMP as a short 8.3 path (RUNNER~1).
+      repository = normalize(realpathSync.native(mkdtempSync(join(tmpdir(), "oxm-project-"))));
+      execFileSync("git", ["init", "-q"], { cwd: repository });
+      return () => rmSync(repository, { recursive: true, force: true });
+    });
+    /** Writes the project, then checks the mutants of its sources, but `broken.ts`, whose replacement is in `replacements`. */
+    const check = async (tsconfig: object, sources: Record<string, string>, replacements: ReadonlyArray<string>, command = tsc) => {
+      mkdirSync(join(repository, "src"));
+      const compilerOptions = { target: "es2024", module: "nodenext", strict: true, noEmit: true, types: [], ...("compilerOptions" in tsconfig ? (tsconfig.compilerOptions as object) : {}) };
+      writeFileSync(join(repository, "tsconfig.json"), JSON.stringify({ include: ["src"], ...tsconfig, compilerOptions }));
+      const mutants: Mutant[] = [];
+      for (const [name, source] of Object.entries(sources)) {
+        const path = join(repository, "src", name);
+        writeFileSync(path, source);
+        if (name !== "broken.ts") mutants.push(...generateMutants(path, source, { firstId: mutants.length + 1 }));
+      }
+      const chosen = mutants.filter((mutant) => replacements.includes(mutant.replacement)).map((mutant, index) => ({ ...mutant, id: index + 1 }));
+      expect(chosen.map((mutant) => mutant.replacement)).toEqual(replacements);
+      const logs: string[] = [];
+      const result = await typecheckSurvivors(chosen, { cwd: repository, command, concurrency: 1, log: (line) => logs.push(line) });
+      const errors = Object.fromEntries([...result.errors].map(([id, error]) => [chosen[id - 1]?.replacement, /TS\d+/u.exec(error)?.[0]]));
+      return { errors, checked: result.checked, runs: result.runs, logs };
+    };
+    const unparsed = "export function* first(on: boolean) {\n  return on || !(yield* [1]);\n}\n";
+    // A script, not a module, can't be cloned: its mutants get runs of their own.
+    const script = "const next = (count: number): number => count + 1;\n";
+    const mode = 'export const mode = (): "slow" => "slow";\n';
+
+    it("doesn't blame the project's own type errors on a survivor when another doesn't parse", async () => {
+      const { errors } = await check({}, { "a.ts": unparsed, "script.ts": script, "broken.ts": 'export const broken: number = "one";\n' }, ["yield* [1]", "count - 1"]);
+      expect(errors).toEqual({ "yield* [1]": "TS1109" });
+    });
+
+    it("doesn't blame the project's own declaration errors on a survivor", async () => {
+      // Checkers only look for these once there are no type errors, so a run with clones hides them.
+      const { errors } = await check({ compilerOptions: { declaration: true } }, { "script.ts": script, "mode.ts": mode, "broken.ts": "export const value = new class { private x = 1; };\n" }, ["count - 1", '""']);
+      expect(errors).toEqual({ '""': "TS2322" });
+    });
+
+    it("checks the types of a batch past an excluded file whose clone doesn't parse", async () => {
+      // `include` still matches the clones of a file `exclude` names. It exports nothing: a check
+      // module would import it back into the project.
+      const excluded = unparsed.replace("export function*", 'import "./b.js";\nfunction*');
+      const { errors, checked, runs } = await check({ exclude: ["src/a.ts"] }, { "a.ts": excluded, "b.ts": mode }, ["yield* [1]", '""']);
+      expect(errors).toEqual({ '""': "TS2322" });
+      expect(checked).toBe(1);
+      expect(runs).toBe(2);
+    });
+
+    it("checks survivors one at a time when the batch stops early for no mutant's fault", async () => {
+      const { errors, checked, runs } = await check({}, { "b.ts": mode }, ['""'], `node "${join(typed, "stopping-tsc.mjs")}"`);
+      expect(errors).toEqual({ '""': "TS2322" });
+      expect(checked).toBe(1);
+      // The batch, the survivor, then the project unmutated.
+      expect(runs).toBe(3);
+    });
+
+    it("doesn't count survivors as checked when the project's own syntax errors hide the types", async () => {
+      const { errors, checked, runs, logs } = await check({}, { "b.ts": mode, "broken.ts": "export const = 1;\n" }, ['""']);
+      expect(errors).toEqual({});
+      expect(checked).toBe(0);
+      expect(runs).toBe(1);
+      expect(logs.some((line) => line.includes("checked no types in tsconfig.json because of its own errors, such as src/broken.ts"))).toBe(true);
+    });
+
+    it.each([
+      ["beside a module", { "b.ts": mode }, ['""', '""']],
+      ["alone", {}, ['""']],
+    ])("doesn't count a script %s as checked either", async (_, modules, replacements) => {
+      const sources = { ...modules, "script.ts": 'const speed = (): "slow" => "slow";\n', "broken.ts": "export const = 1;\n" };
+      const { errors, checked, runs } = await check({}, sources, replacements);
+      expect(errors).toEqual({});
+      expect(checked).toBe(0);
+      expect(runs).toBe(1);
+    });
+
+    it("checks survivors one at a time in a project that lists its files, whatever its own type errors", async () => {
+      // `files` holds no clone nor probe: a missing probe error says nothing there.
+      const { errors, checked } = await check({ include: undefined, files: ["src/b.ts", "src/broken.ts"] }, { "b.ts": mode, "broken.ts": 'export const broken: number = "one";\n' }, ['""']);
+      expect(errors).toEqual({ '""': "TS2322" });
+      expect(checked).toBe(1);
+    });
   });
 });
 
