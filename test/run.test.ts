@@ -26,10 +26,15 @@ describe("runs against a Vitest project", () => {
     const installed = join(cwd, "node_modules/ox-mutator");
     mkdirSync(installed, { recursive: true });
     cpSync(join(root, "package.json"), join(installed, "package.json"));
+    cpSync(join(root, "bin"), join(installed, "bin"), { recursive: true });
     const run = promisify(execFile);
-    await run(process.execPath, [
-      join(root, "node_modules/typescript/bin/tsc"), "-p", join(root, "tsconfig.build.json"), "--outDir", join(installed, "dist"),
-    ]);
+    if (process.versions.bun) {
+      cpSync(join(root, "src"), join(installed, "src"), { recursive: true });
+    } else {
+      await run(process.execPath, [
+        join(root, "node_modules/typescript/bin/tsc"), "-p", join(root, "tsconfig.build.json"), "--outDir", join(installed, "dist"),
+      ]);
+    }
     writeFileSync(join(cwd, "vitest.config.ts"), "export default { test: { isolate: false } };");
     writeFileSync(join(cwd, "src/hooks.test.ts"), `
       import { afterAll, expect, it } from "vitest";
@@ -38,7 +43,7 @@ describe("runs against a Vitest project", () => {
       afterAll(() => expect(slug(" Hello ")).toBe("hello"));
     `);
     const { stdout, stderr } = await run(process.execPath, [
-      join(installed, "dist/cli.js"), "--isolate", "-j", "1", "--no-typecheck", "--json", "--all",
+      join(installed, "bin/ox-mutator.js"), "--isolate", "-j", "1", "--no-typecheck", "--json", "--all",
       "-m", "src/config.ts,src/math.ts", "-t", "src/config.test.ts,src/math.test.ts,src/hooks.test.ts",
     ], { cwd, env: { ...process.env, OXM_DEBUG: "1" } });
     const report = JSON.parse(stdout) as Report;

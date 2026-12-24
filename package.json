@@ -5,18 +5,22 @@
   "license": "Apache-2.0",
   "type": "module",
   "bin": {
-    "ox-mutator": "./dist/cli.js"
+    "ox-mutator": "./bin/ox-mutator.js"
   },
   "exports": {
-    ".": "./dist/index.js"
+    ".": {
+      "bun": "./src/index.ts",
+      "default": "./dist/index.js"
+    }
   },
   "files": [
-    "dist",
-    "!dist/**/*.map"
+    "bin",
+    "src",
+    "dist"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "prepare": "pnpm build",
+    "prepare": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "mutate": "node src/cli.ts"
@@ -40,7 +44,8 @@
     "vitest": "5.1.2"
   },
   "engines": {
-    "node": ">=26.0.0"
+    "node": ">=26.0.0",
+    "bun": ">=1.5.0"
   },
   "packageManager": "pnpm@12.5.1",
   "keywords": [

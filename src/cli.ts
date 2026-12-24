@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 import { parseArgs } from "node:util";
 
 import { EFFECT_MUTATORS, isMutatorName, MUTATOR_NAMES, type MutatorName } from "./mutators/index.ts";

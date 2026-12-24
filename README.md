@@ -6,8 +6,21 @@ ox-mutator makes small changes to your code (`<` to `<=`, `true` to `false`, dro
 
 ## Install
 
-ox-mutator is not on npm yet. Install it directly from GitHub. pnpm builds it on install, which
-it only does for packages you allow, so first add it to `allowBuilds` in your `pnpm-workspace.yaml`:
+Install ox-mutator directly from GitHub. The target project needs Vitest >= 4.1.
+Vitest browser mode is unsupported.
+
+### Bun >= 1.5
+
+Bun runs the TypeScript source directly, including from GitHub tarballs with install scripts disabled.
+
+```sh
+bun add -d github:xpdustry/ox-mutator
+bun --bun ox-mutator -m src/routing.ts
+```
+
+### Node >= 26 and pnpm
+
+pnpm builds the JavaScript on install. First add ox-mutator to `allowBuilds` in your `pnpm-workspace.yaml`.
 
 ```yaml
 allowBuilds:
@@ -17,12 +30,6 @@ allowBuilds:
 ```sh
 pnpm add -D github:xpdustry/ox-mutator
 ```
-
-Requirements:
-
-- Node >= 26
-- Vitest >= 4.1 in the target project
-- Node test environments only (Vitest browser mode is not supported)
 
 ## Usage
 
