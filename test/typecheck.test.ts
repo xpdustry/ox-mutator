@@ -1,6 +1,7 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "pathe";
+import { join, normalize } from "pathe";
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -52,6 +53,43 @@ describe("typecheckSurvivors", () => {
     const alone = await Promise.all(mutants.map(async (mutant) => (await verdicts([mutant])).named));
     expect(batched.named).toEqual(Object.assign({}, ...alone));
     expect(batched.named["counter.ts: this.count + 1 -> this.count - 1"]).toBe("compiles");
+  });
+
+  it("still checks the types of a batch when some of its mutants don't parse", async () => {
+    const mutants = mutantsOf(["src/steps.ts", "src/more-steps.ts", "src/mode.ts"]);
+    const { result, named } = await verdicts(mutants);
+    expect(named["steps.ts: !(yield* ready()) -> yield* ready()"]).toBe("TS1109");
+    expect(named["more-steps.ts: !(yield* ready()) -> yield* ready()"]).toBe("TS1109");
+    // In a file with a mutant that doesn't parse, and in one without.
+    expect(named['steps.ts: "slow" -> ""']).toBe("TS2322");
+    expect(named['mode.ts: "slow" -> ""']).toBe("TS2322");
+    expect(named["mode.ts: asked > limit -> true"]).toBe("compiles");
+    // The syntax errors all come at once: a run for them, and one for the types.
+    expect(result.runs).toBe(2);
+    const alone = await Promise.all(mutants.map(async (mutant) => (await verdicts([mutant])).named));
+    expect(named).toEqual(Object.assign({}, ...alone));
+  });
+
+  it("doesn't blame the project's own type errors on a survivor when another doesn't parse", async () => {
+    // The long path git reports: Windows runners have TEMP as a short 8.3 path (RUNNER~1).
+    const repository = normalize(realpathSync.native(mkdtempSync(join(tmpdir(), "oxm-baseline-"))));
+    try {
+      cpSync(typed, repository, { recursive: true });
+      writeFileSync(join(repository, "src/broken.ts"), 'export const broken: number = "one";\n');
+      execFileSync("git", ["init", "-q"], { cwd: repository });
+      const steps = join(repository, "src/steps.ts");
+      const script = join(repository, "src/script.ts");
+      writeFileSync(script, "const next = (count: number): number => count + 1;\n");
+      const unparsed = generateMutants(steps, readFileSync(steps, "utf8"), { firstId: 1 }).filter((mutant) => mutant.replacement === "yield* ready()");
+      // A script, not a module, can't be cloned: a run of its own judges it against the baseline.
+      const minus = generateMutants(script, readFileSync(script, "utf8"), { firstId: 100 }).filter((mutant) => mutant.replacement === "count - 1");
+      expect([unparsed.length, minus.length]).toEqual([1, 1]);
+      const tsc = join(import.meta.dirname, "../node_modules/typescript/bin/tsc");
+      const result = await typecheckSurvivors([...unparsed, ...minus], { cwd: repository, command: `node "${tsc}"`, concurrency: 1, log: () => undefined });
+      expect([...result.errors.keys()]).toEqual(unparsed.map((mutant) => mutant.id));
+    } finally {
+      rmSync(repository, { recursive: true, force: true });
+    }
   });
 });
 

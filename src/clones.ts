@@ -18,13 +18,16 @@ const CLONEABLE = new Set([".ts", ".tsx", ".mts", ".cts"]);
 const TS_SPECIFIER = /^\.\.?\/.*\.[cm]?tsx?$/u;
 
 /** `Foo.ts` -> `Foo.__oxm_<tag>__.ts`. */
-export const cloneOf = (file: string, tag: number | "check"): string => {
+export const cloneOf = (file: string, tag: number | "check" | "probe"): string => {
   const extension = extname(file);
   return `${file.slice(0, -extension.length)}.__oxm_${tag}__${extension}`;
 };
 
 /** A clone's path or messages, read as the original's. */
-export const unclone = (text: string): string => text.replace(/\.__oxm_(?:\d+|check)__/gu, "");
+export const unclone = (text: string): string => text.replace(/\.__oxm_(?:\d+|check|probe)__/gu, "");
+
+/** A module with a type error, never a syntax one: a checker that doesn't report it checked no types. */
+export const PROBE = "export type __OxmProbe = __OxmMissing;\n";
 
 export interface ClonePlan {
   /** Clone path -> its source: the unmutated clone (`0`) and one per mutant. */

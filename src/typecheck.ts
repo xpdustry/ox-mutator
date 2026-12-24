@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { spawn } from "cross-spawn";
 import { basename, delimiter, dirname, join, normalize, relative, resolve } from "pathe";
 
-import { cloneOf, planClones, unclone, type ClonePlan } from "./clones.ts";
+import { cloneOf, planClones, PROBE, unclone, type ClonePlan } from "./clones.ts";
 import type { Mutant } from "./generate.ts";
 import { killTree, WINDOWS } from "./processes.ts";
 
@@ -20,7 +20,8 @@ import { killTree, WINDOWS } from "./processes.ts";
  * still works.
  *
  * One run per project judges most survivors at once, through sibling clones (see `clones.ts`);
- * the survivors whose exported types change get a run of their own.
+ * the survivors whose exported types change get a run of their own. A checker that finds syntax
+ * errors stops before the types, so the clones that have some are left out of a second run.
  */
 
 export interface TypecheckOptions {
@@ -321,43 +322,57 @@ export const startTypecheck = (candidates: ReadonlyArray<Mutant>, options: Typec
     await filled;
     const verdicts = new Map<number, Verdict>();
     for (const project of new Set([...projects.values()].filter((value) => value !== undefined))) {
-      const mine = mutants.filter((mutant) => projects.get(mutant.id) === project);
-      if (mine.length === 0) continue;
-      const plans = new Map<string, ClonePlan>();
-      const written: string[] = [];
-      let output: string;
-      try {
-        for (const file of new Set(mine.map((mutant) => mutant.file))) {
-          const mirrored = inMirror(root, file);
-          if (!inside(root, mirrored)) continue;
-          const plan = planClones(mirrored, readFileSync(file, "utf8"), mine.filter((mutant) => mutant.file === file));
-          if (typeof plan === "string") {
-            debug(`${relative(top, file)} is checked one survivor at a time: ${plan}`);
+      let mine = mutants.filter((mutant) => projects.get(mutant.id) === project);
+      // Each round leaves out at least one mutant, or is the last.
+      while (mine.length > 0) {
+        const plans = new Map<string, ClonePlan>();
+        const written: string[] = [];
+        const probes = new Set<string>();
+        let output: string;
+        try {
+          for (const file of new Set(mine.map((mutant) => mutant.file))) {
+            const mirrored = inMirror(root, file);
+            if (!inside(root, mirrored)) continue;
+            const plan = planClones(mirrored, readFileSync(file, "utf8"), mine.filter((mutant) => mutant.file === file));
+            if (typeof plan === "string") {
+              debug(`${relative(top, file)} is checked one survivor at a time: ${plan}`);
+              continue;
+            }
+            plans.set(file, plan);
+            const probe = cloneOf(mirrored, "probe");
+            probes.add(probe);
+            const files = [...plan.clones, [probe, PROBE] as const, ...(plan.check === undefined ? [] : [[plan.check.path, plan.check.source] as const])];
+            for (const [path, source] of files) {
+              written.push(path);
+              writeFileSync(path, source);
+            }
+          }
+          output = await check(root, project, ["--listFiles", ...incremental(root, project)], signal, nice);
+        } finally {
+          for (const path of written) rmSync(path, { force: true });
+        }
+        const listed = new Set(output.split("\n").map((line) => normalize(line.trim())).filter((line) => line.startsWith(root)));
+        if (listed.size === 0) options.log(`${label} listed no files for ${relative(top, project)}: ${output.trim().split("\n")[0] ?? "no output"}`);
+        const cloned = new Set(written);
+        const diagnostics = diagnosticsOf(output, dirname(inMirror(root, project)), root);
+        const inClone = (path: string) => diagnostics.filter((diagnostic) => diagnostic.file === path).map((diagnostic) => diagnostic.text);
+        const judged = new Map(mine.map((mutant) => [mutant.id, verdictOf(mutant, plans.get(mutant.file), listed, inClone, diagnostics)]));
+        for (const [id, verdict] of judged) verdicts.set(id, verdict);
+        if (probes.size > 0 && !diagnostics.some((diagnostic) => probes.has(diagnostic.file))) {
+          // Only the syntax errors are known: the other verdicts and the baseline wait for the types.
+          const parsing = mine.filter((mutant) => typeof judged.get(mutant.id) === "string");
+          if (parsing.length < mine.length) {
+            debug(`${mine.length - parsing.length} mutants of ${relative(top, project)} don't parse; checking the types of the other ${parsing.length}`);
+            mine = parsing;
             continue;
           }
-          plans.set(file, plan);
-          const files = [...plan.clones, ...(plan.check === undefined ? [] : [[plan.check.path, plan.check.source] as const])];
-          for (const [path, source] of files) {
-            written.push(path);
-            writeFileSync(path, source);
-          }
         }
-        output = await check(root, project, ["--listFiles", ...incremental(root, project)], signal, nice);
-      } finally {
-        for (const path of written) rmSync(path, { force: true });
-      }
-      const listed = new Set(output.split("\n").map((line) => normalize(line.trim())).filter((line) => line.startsWith(root)));
-      if (listed.size === 0) options.log(`${label} listed no files for ${relative(top, project)}: ${output.trim().split("\n")[0] ?? "no output"}`);
-      const cloned = new Set(written);
-      const diagnostics = diagnosticsOf(output, dirname(inMirror(root, project)), root);
-      const baseline = diagnostics.filter((diagnostic) => !cloned.has(diagnostic.file)).map((diagnostic) => diagnostic.text);
-      baselines.set(project, baseline);
-      if (baseline.length > 0) {
-        options.log(`${label} reports ${baseline.length} errors in ${relative(top, project)} without mutants, such as ${baseline[0]}; only new ones count`);
-      }
-      const inClone = (path: string) => diagnostics.filter((diagnostic) => diagnostic.file === path).map((diagnostic) => diagnostic.text);
-      for (const mutant of mine) {
-        verdicts.set(mutant.id, verdictOf(mutant, plans.get(mutant.file), listed, inClone, diagnostics));
+        const baseline = diagnostics.filter((diagnostic) => !cloned.has(diagnostic.file)).map((diagnostic) => diagnostic.text);
+        baselines.set(project, baseline);
+        if (baseline.length > 0) {
+          options.log(`${label} reports ${baseline.length} errors in ${relative(top, project)} without mutants, such as ${baseline[0]}; only new ones count`);
+        }
+        break;
       }
     }
     return verdicts;
