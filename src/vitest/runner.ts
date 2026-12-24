@@ -11,7 +11,7 @@ import { instrument } from "../instrument.ts";
 import { killChildren } from "../processes.ts";
 import { oxMutatorPlugin, type Copy } from "./plugin.ts";
 import { projectsFor } from "./projects.ts";
-import { COPY_PARAM, META_KEY, TIMEOUT_MESSAGE, type CoverageMeta } from "./protocol.ts";
+import { COPY_PARAM, META_KEY, TIMEOUT_MESSAGE, type CoverageMeta, type FileCoverageMeta } from "./protocol.ts";
 
 /** `CompileError`: a survivor the type checker rules out, so no test gap. */
 export type MutantStatus = "Killed" | "Survived" | "Timeout" | "NoCoverage" | "Ignored" | "Error" | "CompileError";
@@ -100,15 +100,19 @@ export default async (env) => {
   const config = loaded?.config ?? {};
   const projects = globalThis[Symbol.for("ox-mutator.projects")](config.test?.projects);
   if (known === undefined) loads.set(key, { loading: Promise.resolve(loaded), shared: !Array.isArray(projects) || projects.length <= 1 });
-  const withPlugin = (project) =>
-    project !== null && typeof project === "object" && !project.extends
-      ? { ...project, plugins: [...(project.plugins ?? []), plugin()] }
-      : project;
-  return {
-    ...config,
-    plugins: [...(config.plugins ?? []), plugin()],
-    test: { ...config.test, ...(Array.isArray(projects) ? { projects: projects.map(withPlugin) } : {}) },
-  };
+  // Vitest snapshots the setup files to inline before configureVitest. An externalized setup
+  // in node_modules would register hooks only for the first file in each shared worker.
+  const withPlugin = (project) => ({
+    ...project,
+    plugins: [...(project.plugins ?? []), plugin()],
+    test: { ...project.test, setupFiles: [${JSON.stringify(SETUP_FILE)}, ...[project.test?.setupFiles ?? []].flat()] },
+  });
+  const result = withPlugin(config);
+  if (Array.isArray(projects)) {
+    result.test.projects = projects.map((project) =>
+      project !== null && typeof project === "object" && !project.extends ? withPlugin(project) : project);
+  }
+  return result;
 };
 `,
   );
@@ -329,6 +333,7 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
     const coverage = new Map<TestSpecification, { tests: Map<string, Set<number>>; hooks: Set<number>; weight: Map<string, number> }>();
     const staticIds = new Set<number>();
     let testCount = 0;
+    const missing = new Set<string>();
     for (const spec of baseSpecs) {
       const module = baseline.testModules.find((candidate) => candidate.moduleId === spec.moduleId && candidate.project === spec.project);
       if (module === undefined) {
@@ -339,29 +344,27 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
       const tests = new Map<string, Set<number>>();
       const hooks = new Set<number>();
       const weight = new Map<string, number>();
+      const file = (module.meta() as Record<string, unknown>)[META_KEY] as FileCoverageMeta | undefined;
+      if (file !== undefined) {
+        expand(file.s, staticIds);
+        expand(file.h, hooks);
+      }
       for (const test of module.children.allTests() as Iterable<TestCase>) {
         const result = test.result();
         if (result.state === "failed") failing.push(`${test.fullName}: ${result.errors?.[0]?.message ?? "failed"}`);
         const meta = (test.meta() as Record<string, unknown>)[META_KEY] as CoverageMeta | undefined;
+        if (result.state === "passed" && (meta === undefined || file === undefined)) missing.add(module.moduleId);
         if (meta === undefined) continue;
         testCount++;
         const ids = tests.get(meta.name) ?? new Set<number>();
         expand(meta.t, ids);
         tests.set(meta.name, ids);
         weight.set(meta.name, test.diagnostic()?.duration ?? 1);
-        expand(meta.s, staticIds);
-        expand(meta.h, hooks);
       }
       coverage.set(spec, { tests, hooks, weight });
     }
-    const ran = baseline.testModules.reduce(
-      (count, module) => count + [...module.children.allTests()].filter((test) => test.result().state === "passed").length,
-      0,
-    );
-    if (failing.length === 0 && ran > 0 && testCount === 0) {
-      throw new ConfigError(
-        `${ran} tests ran but none reported coverage: ox-mutator's setup file did not reach the test projects (Vitest ${vitest.version})`,
-      );
+    if (failing.length === 0 && missing.size > 0) {
+      throw new ConfigError(`missing coverage for passing tests in ${[...missing].join(", ")} (Vitest ${vitest.version})`);
     }
     if (failing.length > 0) {
       throw new BaselineError(`the tests fail without mutants:\n  ${failing.slice(0, 10).join("\n  ")}`);
