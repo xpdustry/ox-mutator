@@ -153,6 +153,26 @@ describe("calls", () => {
     expect(replacements(source, "MethodExpression")).toEqual(["a?.b.trim() -> a?.b"]);
   });
 
+  it("never swaps inherited Object properties into source code", () => {
+    expect(replacements("f(n.toString(16), obj.hasOwnProperty(key), x.valueOf(), x.constructor(), x.__proto__());", "MethodExpression")).toEqual([]);
+  });
+
+  it("recognizes named Effect modules even under aliases", () => {
+    const source = `
+      import { Option as O, Effect, Array as Arr, Schema, Stream, String as Str } from "effect";
+      f(O.some(x), Effect.filter(p), Arr.filter(xs, p), Schema.filter(p), Stream.filter(p), Str.startsWith("x"));
+      xs.filter(p);
+    `;
+    expect(replacements(source, "MethodExpression")).toEqual(["xs.filter(p) -> xs"]);
+  });
+
+  it("keeps receiver grouping and leaves calls used as constructors, callees or tags alone", () => {
+    expect(replacements("f((a ?? b).trim().length, (a, b).slice(1), new (x.trim())(), obj.fn.trim()(), obj.fn.trim()``);", "MethodExpression")).toEqual([
+      "(a ?? b).trim() -> (a ?? b)",
+      "(a, b).slice(1) -> (a, b)",
+    ]);
+  });
+
   it("turns each optional link into a plain one", () => {
     expect(replacements("f(a?.b?.c, g?.(), m?.[k]);", "OptionalChaining")).toEqual([
       "a?.b?.c -> a?.b.c",

@@ -17,6 +17,42 @@ const statuses = (report: Report) =>
   Object.fromEntries(report.mutants.map((mutant) => [`${mutant.line}:${mutant.column} ${mutant.original} -> ${mutant.replacement}`, mutant.status]));
 
 describe("runs against a Vitest project", () => {
+  it("registers the installed setup for every file and mutant in one shared worker", async () => {
+    const root = join(import.meta.dirname, "..");
+    mkdirSync(join(root, "test/.tmp"), { recursive: true });
+    const cwd = mkdtempSync(join(root, "test/.tmp/installed-"));
+    onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+    cpSync(basic, cwd, { recursive: true });
+    const installed = join(cwd, "node_modules/ox-mutator");
+    mkdirSync(installed, { recursive: true });
+    cpSync(join(root, "package.json"), join(installed, "package.json"));
+    cpSync(join(root, "bin"), join(installed, "bin"), { recursive: true });
+    const run = promisify(execFile);
+    if (process.versions.bun) {
+      cpSync(join(root, "src"), join(installed, "src"), { recursive: true });
+    } else {
+      await run(process.execPath, [
+        join(root, "node_modules/typescript/bin/tsc"), "-p", join(root, "tsconfig.build.json"), "--outDir", join(installed, "dist"),
+      ]);
+    }
+    writeFileSync(join(cwd, "vitest.config.ts"), "export default { test: { isolate: false } };");
+    writeFileSync(join(cwd, "src/hooks.test.ts"), `
+      import { afterAll, expect, it } from "vitest";
+      import { slug } from "./math.ts";
+      it("does nothing", () => {});
+      afterAll(() => expect(slug(" Hello ")).toBe("hello"));
+    `);
+    const { stdout, stderr } = await run(process.execPath, [
+      join(installed, "bin/ox-mutator.js"), "--isolate", "-j", "1", "--no-typecheck", "--json", "--all",
+      "-m", "src/config.ts,src/math.ts", "-t", "src/config.test.ts,src/math.test.ts,src/hooks.test.ts",
+    ], { cwd, env: { ...process.env, OXM_DEBUG: "1" } });
+    const report = JSON.parse(stdout) as Report;
+    expect(report.tests).toBe(9);
+    expect(report.summary).toMatchObject({ killed: 17, survived: 2, noCoverage: 0, static: 6, errors: 0 });
+    expect(report.mutants.find((mutant) => mutant.original === "title.trim()")?.coveredBy).toEqual(["slugs"]);
+    expect(stderr).toContain("21 test file runs, 6 of them for static mutants");
+  });
+
   it("kills static mutants by re-evaluating the module, even in one shared worker", async () => {
     const report = await mutate({ cwd: basic, mutate: ["src/config.ts"], concurrency: 1 });
     const statics = report.mutants.filter((mutant) => mutant.static);
@@ -171,6 +207,17 @@ describe("runs against a Vitest project", () => {
 
 describe("survivor type checking", () => {
   const typed = join(import.meta.dirname, "fixtures/typed");
+
+  it("collects runtime coverage alongside Vitest type tests", async () => {
+    const report = await mutate({
+      cwd: typed,
+      mutate: ["src/mode.ts:6"],
+      testFiles: ["src/mode.test.ts", "src/mode.test-d.ts"],
+      typecheck: false,
+    });
+    expect(report.tests).toBe(4);
+    expect(report.mutants).toContainEqual(expect.objectContaining({ status: "Killed", coveredBy: ["labels fast as quick"] }));
+  });
 
   it("turns survivors the project's checker rejects into compile errors, left out of the score", async () => {
     const report = await mutate({ cwd: typed, mutate: ["src/mode.ts"] });

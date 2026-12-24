@@ -48,8 +48,7 @@ const isLocalModule = (id: string): boolean =>
   !id.startsWith("\0") && isAbsolute(id) && !id.includes("/node_modules/");
 
 /**
- * The Vite plugin that serves instrumented sources, turns test file copies into mutant runs and
- * adds the setup file to every project. It only touches the mutated files and the copies.
+ * The Vite plugin that serves instrumented sources and turns test file copies into mutant runs.
  */
 export const oxMutatorPlugin = (options: PluginOptions): Plugin => {
   const setupPath = options.setupFile;
@@ -107,7 +106,6 @@ export const oxMutatorPlugin = (options: PluginOptions): Plugin => {
     },
 
     configureVitest({ project }) {
-      if (!project.config.setupFiles.includes(setupPath)) project.config.setupFiles.unshift(setupPath);
       project.config.testTimeout = options.timeout;
       project.config.fsModuleCache = false;
       if (!options.isolate) project.config.isolate = false;

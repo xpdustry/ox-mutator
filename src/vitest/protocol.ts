@@ -22,7 +22,7 @@ export const ACTIVATE_PREFIX = "ox-mutator:activate:";
 export const RUNTIME_GLOBAL = "__OXM_RUNTIME__";
 
 /**
- * The coverage of one test, flattened `[lo, hi, lo, hi, …]` point ranges:
+ * Test and file coverage, flattened `[lo, hi, lo, hi, …]` point ranges:
  * - `t`: reached while the test (and its `beforeEach`/`afterEach` hooks) ran.
  * - `s`: reached while modules were evaluated or tests collected: static.
  * - `h`: reached in `beforeAll`/`afterAll` hooks of the file.
@@ -30,6 +30,9 @@ export const RUNTIME_GLOBAL = "__OXM_RUNTIME__";
 export interface CoverageMeta {
   readonly name: string;
   readonly t: ReadonlyArray<number>;
+}
+
+export interface FileCoverageMeta {
   readonly s: ReadonlyArray<number>;
   readonly h: ReadonlyArray<number>;
 }

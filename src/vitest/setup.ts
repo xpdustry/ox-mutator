@@ -6,7 +6,7 @@
 import { afterEach, beforeAll, beforeEach, vi } from "vitest";
 
 import { ACTIVE_GLOBAL, COVER_GLOBAL, LOADING_GLOBAL } from "../instrument.ts";
-import { META_KEY, RUNTIME_GLOBAL, TIMEOUT_MESSAGE, type CoverageMeta, type WorkerRuntime } from "./protocol.ts";
+import { META_KEY, RUNTIME_GLOBAL, TIMEOUT_MESSAGE, type CoverageMeta, type FileCoverageMeta, type WorkerRuntime } from "./protocol.ts";
 
 type Phase = "collect" | "hooks" | "test";
 
@@ -45,6 +45,7 @@ const refresh = (): void => {
 
 const flat = (hits: ReadonlyMap<number, number>): number[] => [...hits].flat();
 
+scope[LOADING_GLOBAL] = 0;
 scope[ACTIVE_GLOBAL] = 0;
 scope[COVER_GLOBAL] = record;
 scope[RUNTIME_GLOBAL] = {
@@ -60,9 +61,15 @@ scope[RUNTIME_GLOBAL] = {
   },
 } satisfies WorkerRuntime;
 
-beforeAll(() => {
+beforeAll(({}, suite) => {
   phase = "hooks";
   refresh();
+  return () => {
+    if (active === 0) {
+      const meta: FileCoverageMeta = { s: flat(staticHits), h: flat(hookHits) };
+      (suite.meta as Record<string, unknown>)[META_KEY] = meta;
+    }
+  };
 });
 
 beforeEach((context) => {
@@ -81,8 +88,6 @@ afterEach((context) => {
     const meta: CoverageMeta = {
       name: context.task.fullTestName,
       t: flat(testHits),
-      s: flat(staticHits),
-      h: flat(hookHits),
     };
     (context.task.meta as Record<string, unknown>)[META_KEY] = meta;
   }

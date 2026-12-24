@@ -71,6 +71,15 @@ describe("instrument", () => {
     `);
   });
 
+  it("evaluates chained and typed array receivers once and preserves method binding", () => {
+    differential(`
+      let calls = 0;
+      const text = { value: " hello ", read() { calls++; return this.value; } };
+      const bytes = new Uint8Array([0, 1, 2]);
+      const result = [(text.read() ?? "").trim().length, bytes.slice(1).length, Buffer.from(bytes).slice(2).length, calls];
+    `);
+  });
+
   it("reports every reached point to the cover hook", () => {
     const source = "const f = (a) => a * 2;\nconst result = [f(1), f(2)];";
     const mutants = generateMutants("x.js", source);
