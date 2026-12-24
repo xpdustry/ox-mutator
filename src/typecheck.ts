@@ -48,6 +48,7 @@ export interface TypecheckResult {
 /** Checkers by preference: the native ones first. */
 const CHECKERS = ["tsrs", "tsgo", "tsc"] as const;
 
+const TYPESCRIPT = /\.[cm]?tsx?$/u;
 const SOURCE = /\.(?:[cm]?[jt]sx?|json)$/u;
 
 const git = (cwd: string, args: ReadonlyArray<string>): string =>
@@ -331,15 +332,19 @@ export const startTypecheck = (candidates: ReadonlyArray<Mutant>, options: Typec
           for (const file of new Set(mine.map((mutant) => mutant.file))) {
             const mirrored = inMirror(root, file);
             if (!inside(root, mirrored)) continue;
+            if (TYPESCRIPT.test(mirrored)) {
+              const probe = cloneOf(mirrored, "probe");
+              probes.add(probe);
+              written.push(probe);
+              writeFileSync(probe, PROBE);
+            }
             const plan = planClones(mirrored, readFileSync(file, "utf8"), mine.filter((mutant) => mutant.file === file));
             if (typeof plan === "string") {
               debug(`${relative(top, file)} is checked one survivor at a time: ${plan}`);
               continue;
             }
             plans.set(file, plan);
-            const probe = cloneOf(mirrored, "probe");
-            probes.add(probe);
-            const files = [...plan.clones, [probe, PROBE] as const, ...(plan.check === undefined ? [] : [[plan.check.path, plan.check.source] as const])];
+            const files = [...plan.clones, ...(plan.check === undefined ? [] : [[plan.check.path, plan.check.source] as const])];
             for (const [path, source] of files) {
               written.push(path);
               writeFileSync(path, source);
@@ -357,7 +362,8 @@ export const startTypecheck = (candidates: ReadonlyArray<Mutant>, options: Typec
         const judged = new Map(mine.map((mutant) => [mutant.id, verdictOf(mutant, plans.get(mutant.file), listed, inClone, diagnostics)]));
         for (const [id, verdict] of judged) verdicts.set(id, verdict);
         const own = diagnostics.filter((diagnostic) => !cloned.has(diagnostic.file)).map((diagnostic) => diagnostic.text);
-        if (probes.size > 0 && !diagnostics.some((diagnostic) => probes.has(diagnostic.file))) {
+        // A project that lists its `files` has no probe, and then a missing error says nothing.
+        if ([...probes].some((probe) => listed.has(probe)) && !diagnostics.some((diagnostic) => probes.has(diagnostic.file))) {
           // Only the syntax errors are known: the other verdicts wait for the types. A file outside
           // the project is settled, but its clones may be inside, and may be what doesn't parse.
           const left = mine.filter((mutant) => judged.get(mutant.id) === "compiles" || judged.get(mutant.id) === "alone");
@@ -369,9 +375,7 @@ export const startTypecheck = (candidates: ReadonlyArray<Mutant>, options: Typec
           // Nothing to leave out. Errors in our own files don't show in a mutant's own run; the
           // project's do, and stop that one too. No errors at all is `noCheck`.
           const ours = diagnostics.some((diagnostic) => diagnostic.file === "" || cloned.has(diagnostic.file));
-          if (ours || own.length > 0) {
-            for (const mutant of mine) if (judged.get(mutant.id) === "compiles") verdicts.set(mutant.id, ours ? "alone" : "unchecked");
-          }
+          if (ours || own.length > 0) for (const mutant of mine) verdicts.set(mutant.id, ours ? "alone" : "unchecked");
           if (!ours && own.length > 0) {
             options.log(`${label} checked no types in ${relative(top, project)} because of its own errors, such as ${own[0]}`);
             break;

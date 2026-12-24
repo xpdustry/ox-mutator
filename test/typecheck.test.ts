@@ -138,6 +138,24 @@ describe("typecheckSurvivors", () => {
       expect(runs).toBe(1);
       expect(logs.some((line) => line.includes("checked no types in tsconfig.json because of its own errors, such as src/broken.ts"))).toBe(true);
     });
+
+    it.each([
+      ["beside a module", { "b.ts": mode }, ['""', '""']],
+      ["alone", {}, ['""']],
+    ])("doesn't count a script %s as checked either", async (_, modules, replacements) => {
+      const sources = { ...modules, "script.ts": 'const speed = (): "slow" => "slow";\n', "broken.ts": "export const = 1;\n" };
+      const { errors, checked, runs } = await check({}, sources, replacements);
+      expect(errors).toEqual({});
+      expect(checked).toBe(0);
+      expect(runs).toBe(1);
+    });
+
+    it("checks survivors one at a time in a project that lists its files, whatever its own type errors", async () => {
+      // `files` holds no clone nor probe: a missing probe error says nothing there.
+      const { errors, checked } = await check({ include: undefined, files: ["src/b.ts", "src/broken.ts"] }, { "b.ts": mode, "broken.ts": 'export const broken: number = "one";\n' }, ['""']);
+      expect(errors).toEqual({ '""': "TS2322" });
+      expect(checked).toBe(1);
+    });
   });
 });
 
