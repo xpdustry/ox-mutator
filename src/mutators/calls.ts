@@ -20,14 +20,14 @@ const DROPPED = new Set<string>([
 ]);
 
 /** Calls replaced by their counterpart: `x.some(f)` becomes `x.every(f)`. */
-const SWAPPED: Readonly<Record<string, string>> = {
-  startsWith: "endsWith",
-  endsWith: "startsWith",
-  some: "every",
-  every: "some",
-  min: "max",
-  max: "min",
-};
+const SWAPPED = new Map([
+  ["startsWith", "endsWith"],
+  ["endsWith", "startsWith"],
+  ["some", "every"],
+  ["every", "some"],
+  ["min", "max"],
+  ["max", "min"],
+]);
 
 const methodOf = (call: CallExpression): { name: string; property: Node; object: Node } | undefined => {
   const callee = call.callee;
@@ -63,7 +63,8 @@ export const methodExpression: Mutator = {
     if (node.type !== "CallExpression") return [];
     const method = methodOf(node);
     if (method === undefined || insideChain(node, context)) return [];
-    if (method.object.type === "Identifier" && context.namespaces.has(method.object.name)) return [];
+    const { object } = method;
+    if (object.type === "Identifier" && (context.namespaces.has(object.name) || context.effect.modules.has(object.name))) return [];
     const { source } = context;
     const at = (replacement: string): Mutation => ({
       mutator: "MethodExpression",
@@ -72,10 +73,16 @@ export const methodExpression: Mutator = {
       end: node.end,
       replacement,
     });
-    if (DROPPED.has(method.name)) return [at(source.slice(method.object.start, method.object.end))];
-    const swapped = SWAPPED[method.name];
+    if (DROPPED.has(method.name)) {
+      const { parent } = context;
+      if ((parent?.type === "CallExpression" || parent?.type === "NewExpression") && parent.callee === node) return [];
+      if (parent?.type === "TaggedTemplateExpression" && parent.tag === node) return [];
+      const receiver = source.slice(object.start, object.end);
+      return [at(node.start < object.start ? `(${receiver})` : receiver)];
+    }
+    const swapped = SWAPPED.get(method.name);
     if (swapped === undefined) return [];
-    if ((method.name === "min" || method.name === "max") && !(method.object.type === "Identifier" && method.object.name === "Math")) {
+    if ((method.name === "min" || method.name === "max") && !(object.type === "Identifier" && object.name === "Math")) {
       return [];
     }
     return [at(splice(source, node, method.property.start, method.property.end, swapped))];
