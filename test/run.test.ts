@@ -208,6 +208,17 @@ describe("runs against a Vitest project", () => {
 describe("survivor type checking", () => {
   const typed = join(import.meta.dirname, "fixtures/typed");
 
+  it("collects runtime coverage alongside Vitest type tests", async () => {
+    const report = await mutate({
+      cwd: typed,
+      mutate: ["src/mode.ts:6"],
+      testFiles: ["src/mode.test.ts", "src/mode.test-d.ts"],
+      typecheck: false,
+    });
+    expect(report.tests).toBe(4);
+    expect(report.mutants).toContainEqual(expect.objectContaining({ status: "Killed", coveredBy: ["labels fast as quick"] }));
+  });
+
   it("turns survivors the project's checker rejects into compile errors, left out of the score", async () => {
     const report = await mutate({ cwd: typed, mutate: ["src/mode.ts"] });
     const compileErrors = report.mutants.filter((mutant) => mutant.status === "CompileError");

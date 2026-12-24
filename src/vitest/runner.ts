@@ -353,7 +353,7 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
         const result = test.result();
         if (result.state === "failed") failing.push(`${test.fullName}: ${result.errors?.[0]?.message ?? "failed"}`);
         const meta = (test.meta() as Record<string, unknown>)[META_KEY] as CoverageMeta | undefined;
-        if (result.state === "passed" && (meta === undefined || file === undefined)) missing.add(module.moduleId);
+        if (spec.pool !== "typescript" && result.state === "passed" && (meta === undefined || file === undefined)) missing.add(module.moduleId);
         if (meta === undefined) continue;
         testCount++;
         const ids = tests.get(meta.name) ?? new Set<number>();

@@ -48,7 +48,7 @@ const isLocalModule = (id: string): boolean =>
   !id.startsWith("\0") && isAbsolute(id) && !id.includes("/node_modules/");
 
 /**
- * The Vite plugin that serves instrumented sources, turns test file copies into mutant runs.
+ * The Vite plugin that serves instrumented sources and turns test file copies into mutant runs.
  */
 export const oxMutatorPlugin = (options: PluginOptions): Plugin => {
   const setupPath = options.setupFile;
