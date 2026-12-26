@@ -11,6 +11,7 @@ import type { Report } from "../src/report.ts";
 
 const basic = join(import.meta.dirname, "fixtures/basic");
 const hang = join(import.meta.dirname, "fixtures/hang");
+const restart = join(import.meta.dirname, "fixtures/restart");
 const cli = join(import.meta.dirname, "../src/cli.ts");
 
 const statuses = (report: Report) =>
@@ -177,6 +178,29 @@ describe("runs against a Vitest project", () => {
   it("restarts Vitest when a worker hangs outside instrumented code", async () => {
     const report = await mutate({ cwd: hang, mutate: ["src/flag.ts"], timeout: 1_000, log: () => undefined });
     expect(report.mutants.map((mutant) => [mutant.replacement, mutant.status])).toEqual([["false", "Timeout"]]);
+  });
+
+  it("runs the rest after a restart, instead of reporting it as survived", async () => {
+    const logs: string[] = [];
+    const report = await mutate({ cwd: restart, mutate: ["src/gate.ts"], concurrency: 1, timeout: 1_000, typecheck: false, log: (message) => logs.push(message) });
+    expect(logs).toContain("a worker stopped responding; restarting Vitest for 1 remaining test file runs");
+    expect(statuses(report)).toEqual({ "1:21 true -> false": "Timeout", "2:40 count + 1 -> count - 1": "Killed" });
+  });
+
+  it("doesn't take a test slower than the timeout for a hang", async () => {
+    const report = await mutate({ cwd: restart, mutate: ["src/sums.ts"], testFiles: ["src/sums.test.ts", "src/busy.test.ts"], concurrency: 1, timeout: 1_000, typecheck: false });
+    expect(report.mutants.map((mutant) => mutant.status)).toEqual(["Killed", "Killed", "Killed"]);
+  });
+
+  it.each([1, 2])("reports a mutant whose worker dies as not run, and runs the others, with %i worker(s)", async (concurrency) => {
+    const report = await mutate({ cwd: restart, mutate: ["src/sums.ts"], testFiles: ["src/dying.test.ts"], concurrency, typecheck: false });
+    expect(report.mutants.map((mutant) => mutant.status)).toEqual(["NotRun", "Killed", "Killed"]);
+    expect(report.summary).toMatchObject({ notRun: 1, killed: 2, survived: 0, score: 100 });
+  });
+
+  it("exits 2 when some mutants weren't run", async () => {
+    const died = promisify(execFile)(process.execPath, [cli, "--cwd", restart, "-m", "src/sums.ts", "-t", "src/dying.test.ts", "--no-typecheck"]);
+    await expect(died).rejects.toMatchObject({ code: 2, stdout: expect.stringContaining("NotRun     src/sums.ts:1") });
   });
 
   it("exits after a worker hangs outside instrumented code, leaving no spinning worker behind", async () => {

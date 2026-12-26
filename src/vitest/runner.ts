@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { extname, isAbsolute, join, normalize } from "pathe";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import type { TestCase, TestModule, TestProject, TestSpecification, Vitest } from "vitest/node";
+import type { TestCase, TestModule, TestSpecification, Vitest } from "vitest/node";
 
 import type { Mutant } from "../generate.ts";
 import { instrument } from "../instrument.ts";
@@ -13,8 +13,11 @@ import { oxMutatorPlugin, type Copy } from "./plugin.ts";
 import { projectsFor } from "./projects.ts";
 import { COPY_PARAM, META_KEY, TIMEOUT_MESSAGE, type CoverageMeta, type FileCoverageMeta } from "./protocol.ts";
 
-/** `CompileError`: a survivor the type checker rules out, so no test gap. */
-export type MutantStatus = "Killed" | "Survived" | "Timeout" | "NoCoverage" | "Ignored" | "Error" | "CompileError";
+/**
+ * `CompileError`: a survivor the type checker rules out, so no test gap.
+ * `NotRun`: its tests never finished, so nothing is known about it.
+ */
+export type MutantStatus = "Killed" | "Survived" | "Timeout" | "NoCoverage" | "NotRun" | "Ignored" | "Error" | "CompileError";
 
 export interface MutantResult extends Mutant {
   readonly status: MutantStatus;
@@ -131,7 +134,7 @@ const loadVitest = async (root: string): Promise<VitestNode> => {
 
 /** A planned run of one test file for one mutant. */
 interface PlannedCopy extends Copy {
-  readonly spec: TestSpecification;
+  readonly base: TestSpecification;
   readonly testNames: ReadonlyArray<string> | undefined;
   readonly weight: number;
 }
@@ -152,6 +155,10 @@ const expand = (flat: ReadonlyArray<number>, into: Set<number>): void => {
 };
 
 const isTimeout = (message: string): boolean => message.includes(TIMEOUT_MESSAGE) || /timed out in \d+ms/u.test(message);
+
+const raise = (message: string): never => {
+  throw new Error(message);
+};
 
 /** What one finished copy says about its mutant. */
 const outcomeOf = (module: TestModule): CopyOutcome => {
@@ -263,18 +270,26 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
   });
 
   let progress = performance.now();
-  const inFlight = new Set<string>();
+  /** The test files a worker has, by id, with when each last reported something. */
+  const inFlight = new Map<string, number>();
+  /** The longest a test file went without reporting anything, importing its modules included. */
+  let quiet = 0;
+  let finished: TestModule[] = [];
+  const report = (module: TestModule): void => {
+    progress = performance.now();
+    quiet = Math.max(quiet, progress - (inFlight.get(module.moduleId) ?? progress));
+    inFlight.set(module.moduleId, progress);
+  };
   const reporter = {
-    onTestModuleStart(module: TestModule) {
-      progress = performance.now();
-      inFlight.add(module.moduleId);
-    },
+    // Before the file is imported, which may be what hangs.
+    onTestModuleQueued: report,
+    onTestModuleCollected: report,
+    onTestModuleStart: report,
+    onTestCaseResult: (test: TestCase) => report(test.module),
     onTestModuleEnd(module: TestModule) {
-      progress = performance.now();
+      report(module);
       inFlight.delete(module.moduleId);
-    },
-    onTestCaseResult() {
-      progress = performance.now();
+      finished.push(module);
     },
   };
 
@@ -283,8 +298,10 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
   const wrapper = writeWrapperConfig(options.root, options.config);
   const removeWrapper = () => rmSync(wrapper.directory, { recursive: true, force: true });
   process.on("exit", removeWrapper);
-  const create = (): Promise<Vitest> =>
-    createVitest(
+  const create = (): Promise<Vitest> => {
+    // A restart loads the config again: the closed Vitest's plugin instances may hold on to it.
+    delete (globalThis as Record<symbol, unknown>)[CONFIGS_KEY];
+    return createVitest(
       "test",
       {
         root: options.root,
@@ -304,6 +321,7 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
       },
       {},
     );
+  };
 
   const previousCwd = process.cwd();
   process.chdir(options.root);
@@ -370,6 +388,8 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
       throw new BaselineError(`the tests fail without mutants:\n  ${failing.slice(0, 10).join("\n  ")}`);
     }
     const coverageTime = performance.now() - coverageStarted;
+    /** No test anywhere finished for this long: a worker is stuck outside instrumented code. */
+    const stall = Math.max(options.timeout, quiet * 2) + 2_000;
 
     // Static copies re-evaluate the mutated files and every local module importing them.
     const staticFiles = new Set(options.mutants.filter((mutant) => staticIds.has(mutant.id)).map((mutant) => mutant.file));
@@ -387,11 +407,10 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
     // 2. Plan one copy per (mutant, test file).
     const results = new Map<number, MutantResult>();
     const mutantsById = new Map(options.mutants.map((mutant) => [mutant.id, mutant]));
-    const projectsOf = (spec: TestSpecification): TestProject => spec.project;
     for (const mutant of options.mutants) {
       const isStatic = staticIds.has(mutant.id);
       const coveredBy: string[] = [];
-      const planned: Array<Omit<PlannedCopy, "spec"> & { base: TestSpecification }> = [];
+      const planned: PlannedCopy[] = [];
       for (const [spec, { tests, hooks, weight }] of coverage) {
         const names = [...tests].filter(([, ids]) => ids.has(mutant.id)).map(([name]) => name);
         coveredBy.push(...names);
@@ -406,7 +425,8 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
           fresh: isStatic,
           testNames: all ? undefined : names,
           weight: run.reduce((sum, name) => sum + (weight.get(name) ?? 1), 0),
-          timeout: Math.min(options.timeout, Math.max(1_000, Math.ceil(slowest * options.timeoutFactor + 500))),
+          // A test with a longer timeout of its own may take more than `options.timeout` unmutated.
+          timeout: Math.max(Math.min(options.timeout, Math.max(1_000, Math.ceil(slowest * options.timeoutFactor + 500))), Math.ceil(slowest * 2)),
         });
       }
       if (isStatic && options.ignoreStatic) {
@@ -417,18 +437,19 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
         results.set(mutant.id, { ...mutant, status: "NoCoverage", static: isStatic, coveredBy });
         continue;
       }
-      results.set(mutant.id, { ...mutant, status: "Survived", static: isStatic, coveredBy });
-      for (const { base, ...copy } of planned) {
-        const index = copies.length;
-        const moduleId = `${base.moduleId}?${COPY_PARAM}=${index}`;
-        const spec = projectsOf(base).createSpecification(
-          moduleId,
-          // An exact-name pattern: `testNames` only exists from Vitest 5.1.
-          copy.testNames === undefined ? undefined : { testNamePattern: exactNames(copy.testNames) },
-        );
-        copies.push({ ...copy, spec });
-      }
+      results.set(mutant.id, { ...mutant, status: "NotRun", static: isStatic, coveredBy });
+      copies.push(...planned);
     }
+    /** A copy's specification in the current Vitest: one from before a restart runs nothing. */
+    const specOf = (index: number): TestSpecification => {
+      const { base, testNames } = copies[index] ?? raise(`unknown copy ${index}`);
+      const project = vitest.projects.find((candidate) => candidate.name === base.project.name) ?? raise(`Vitest restarted without project ${base.project.name}`);
+      return project.createSpecification(
+        `${base.moduleId}?${COPY_PARAM}=${index}`,
+        // An exact-name pattern: `testNames` only exists from Vitest 5.1.
+        testNames === undefined ? undefined : { testNamePattern: exactNames(testNames) },
+      );
+    };
 
     if (process.env["OXM_DEBUG"] !== undefined) {
       options.log(`debug: ${copies.length} test file runs, ${copies.filter((copy) => copy.fresh).length} of them for static mutants`);
@@ -444,21 +465,24 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
       outcomes.set(copy.mutantId, [...(outcomes.get(copy.mutantId) ?? []), outcome]);
     };
     let pending = copies.map((_, index) => index).sort((one, other) => (copies[other]?.weight ?? 0) - (copies[one]?.weight ?? 0));
-    /** No test anywhere finished for this long: a worker is stuck outside instrumented code. */
-    const stall = options.timeout + 2_000;
+    /** The copies whose worker died while running them. */
+    const crashed = new Set<number>();
+    /** The copies given up on. */
+    const unfinished = new Set<number>();
     while (pending.length > 0) {
       const batch = pending;
       const done = new Set<number>();
       inFlight.clear();
+      finished = [];
       progress = performance.now();
       /** The copies that were running when the run stalled, if it did. */
       let stuck: ReadonlySet<string> | undefined;
-      const run = vitest.runTestSpecifications(batch.map((index) => copies[index]?.spec).filter((spec) => spec !== undefined));
+      const run = vitest.runTestSpecifications(batch.map(specOf));
       const result = await new Promise<Awaited<typeof run> | undefined>((resolve) => {
         const watchdog = setInterval(() => {
           if (stuck === undefined && performance.now() - progress > stall) {
             // A sync loop never answers a cancel: kill the workers, then give the run a moment to settle.
-            stuck = new Set(inFlight);
+            stuck = new Set(inFlight.keys());
             killChildren();
             setTimeout(() => resolve(undefined), 3_000).unref();
           }
@@ -481,7 +505,8 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
         done.add(index);
         record(index, { state: "timeout", killedBy: "(worker stopped responding)" });
       }
-      for (const module of result?.testModules ?? []) {
+      // A run that didn't settle still told which files finished.
+      for (const module of result?.testModules ?? finished) {
         const index = copyIndexOf(module.moduleId);
         if (index === undefined || done.has(index) || stuck?.has(module.moduleId) === true) continue;
         if (module.state() === "pending" || module.state() === "queued") continue;
@@ -494,14 +519,27 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
         const index = typeof path === "string" ? copyIndexOf(path) : undefined;
         if (index !== undefined && stuck === undefined) record(index, { state: "killed", killedBy: `(unhandled) ${(error as { message?: string }).message ?? ""}` });
       }
-      if (stuck === undefined) break;
-      pending = batch.filter((index) => !done.has(index));
-      options.log(`a worker stopped responding; restarting Vitest for ${pending.length} remaining copies`);
+      const left = batch.filter((index) => !done.has(index));
+      if (left.length === 0) break;
+      // A worker that died takes the test files it had yet to run with it. The one it was running
+      // gets a second try, then no more.
+      const died = stuck === undefined ? [...inFlight.keys()].map(copyIndexOf).filter((index) => index !== undefined) : [];
+      for (const index of died) (crashed.has(index) ? unfinished : crashed).add(index);
+      pending = left.filter((index) => !unfinished.has(index));
+      // Nothing settled and nothing to blame: another round would go the same way.
+      if (done.size === 0 && died.length === 0) {
+        for (const index of pending) unfinished.add(index);
+        pending = [];
+      }
+      if (pending.length === 0) break;
+      options.log(`a worker ${stuck === undefined ? "died" : "stopped responding"}; restarting Vitest for ${pending.length} remaining test file runs`);
       await atMost(vitest.close(), 2_000);
       killChildren();
-      if (pending.length > 0) vitest = await create();
+      vitest = await create();
     }
+    if (unfinished.size > 0) options.log(`warning: ${unfinished.size} test file runs never finished, even when tried again`);
 
+    const notRun = new Set([...unfinished].map((index) => copies[index]?.mutantId));
     for (const [id, list] of outcomes) {
       const known = results.get(id);
       const mutant = mutantsById.get(id);
@@ -509,7 +547,7 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
       const killed = list.find((outcome) => outcome.state === "killed");
       const timedOut = list.find((outcome) => outcome.state === "timeout");
       const status: MutantStatus =
-        killed !== undefined ? "Killed" : timedOut !== undefined ? "Timeout" : list.every((outcome) => outcome.state === "empty") ? "Error" : "Survived";
+        killed !== undefined ? "Killed" : timedOut !== undefined ? "Timeout" : notRun.has(id) ? "NotRun" : list.every((outcome) => outcome.state === "empty") ? "Error" : "Survived";
       results.set(id, { ...known, status, killedBy: killed?.killedBy ?? timedOut?.killedBy });
     }
     return {

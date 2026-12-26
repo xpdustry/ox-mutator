@@ -52,7 +52,7 @@ ox-mutator --cwd packages/server -m src/lock.ts --min-score 90
 | `-t, --testFiles <files>` | Test files or globs. Defaults to co-located tests, or tests importing the target. |
 | `-c, --config <file>` | Vitest config file. Defaults to the nearest `vitest.config.*` or `vite.config.*`. |
 | `--cwd <dir>` | Working directory for resolving paths. |
-| `--timeout <ms>` | Maximum time per mutant in ms (default `10000`). |
+| `--timeout <ms>` | Maximum time per mutant in ms (default `10000`), or twice the test's own time without mutants if that is longer. |
 | `--timeout-factor <n>` | Multiplier on baseline test duration (default `5`). |
 | `-j, --concurrency <n>` | Number of Vitest workers (default CPU count − 1). |
 | `--ignore-static` | Skip mutants executed while modules load. |
@@ -72,7 +72,7 @@ ox-mutator --cwd packages/server -m src/lock.ts --min-score 90
 
 - `0` — Run completed (and met `--min-score`, if set).
 - `1` — Mutation score is below `--min-score`.
-- `2` — Invalid options/config, or tests fail without mutants.
+- `2` — Invalid options/config, tests fail without mutants, or some mutants' tests never finished (`NotRun`).
 
 ### Disabling mutants
 
@@ -129,6 +129,7 @@ Pass `--json` for a machine-readable report (add `--all` to include every mutant
     "timeout": 0,
     "noCoverage": 9,
     "compileErrors": 0,
+    "notRun": 0,
     "score": 83.94
   },
   "files": [{ "file": "src/routing.ts", "mutants": 193, "score": 83.94 }],
@@ -149,7 +150,7 @@ Pass `--json` for a machine-readable report (add `--all` to include every mutant
 }
 ```
 
-`score` is `(killed + timeout) / (killed + timeout + survived + noCoverage)` as a percentage. Compile errors are excluded from the score.
+`score` is `(killed + timeout) / (killed + timeout + survived + noCoverage)` as a percentage. Compile errors are excluded from the score, and so are mutants whose tests never finished (`notRun`).
 
 ## Limitations
 
