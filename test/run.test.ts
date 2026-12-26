@@ -198,14 +198,19 @@ describe("runs against a Vitest project", () => {
     expect(report.summary).toMatchObject({ notRun: 1, killed: 2, survived: 0, score: 100 });
   });
 
-  it("tells a mutant whose worker dies from one that hangs beside it", async () => {
-    const report = await mutate({ cwd: restart, mutate: ["src/gate.ts:1", "src/sums.ts:1"], testFiles: ["src/gate.test.ts", "src/dying.test.ts"], concurrency: 2, timeout: 1_000, typecheck: false });
+  it.each([[2, false], [1, true]])("tells a mutant whose worker dies from one that hangs beside it, with %i worker(s) and isolate %s", async (concurrency, isolate) => {
+    const report = await mutate({ cwd: restart, mutate: ["src/gate.ts:1", "src/sums.ts:1"], testFiles: ["src/gate.test.ts", "src/dying.test.ts"], concurrency, isolate, timeout: 1_000, typecheck: false });
     expect(report.mutants.map((mutant) => [mutant.replacement, mutant.status])).toEqual([["false", "Timeout"], ["a - b", "NotRun"]]);
   });
 
   it("keeps the unhandled errors of a run that stalls", async () => {
     const report = await mutate({ cwd: restart, mutate: ["src/gate.ts:1", "src/sums.ts:1"], testFiles: ["src/gate.test.ts", "src/rejecting.test.ts"], concurrency: 2, timeout: 1_000, typecheck: false });
     expect(report.mutants.map((mutant) => [mutant.replacement, mutant.status])).toEqual([["false", "Timeout"], ["a - b", "Killed"]]);
+  });
+
+  it("runs every mutant in a project that bails at the first failure", async () => {
+    const report = await mutate({ cwd: restart, config: "vitest.bail.config.ts", mutate: ["src/sums.ts"], testFiles: ["src/sums.test.ts"], concurrency: 1, typecheck: false });
+    expect(report.mutants.map((mutant) => mutant.status)).toEqual(["Killed", "Killed", "Killed"]);
   });
 
   it("measures a slow test in each project that runs it", async () => {

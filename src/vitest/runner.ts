@@ -318,6 +318,8 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
         // on disk and keep no results cache.
         fsModuleCache: false,
         cache: false,
+        // A killed mutant is a failure: stopping at it would skip the tests of the others.
+        bail: 0,
         ...(workers === undefined ? {} : { maxWorkers: workers }),
       },
       {},
@@ -467,6 +469,7 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
     };
     let pending = copies.map((_, index) => index).sort((one, other) => (copies[other]?.weight ?? 0) - (copies[one]?.weight ?? 0));
     let restart = false;
+    let serial = false;
     /** The copies whose worker died while running them. */
     const crashed = new Set<number>();
     /** The copies given up on. */
@@ -478,13 +481,15 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
     const suspects = new Set<number>();
     while (pending.length > 0 || suspects.size > 0) {
       const alone = pending.length === 0;
-      if (alone) options.log(`running ${suspects.size} test file runs again, one at a time`);
-      if (alone || restart) {
+      if (alone && !serial) options.log(`running ${suspects.size} test file runs again, one at a time`);
+      if (restart || alone !== serial) {
         await atMost(vitest.close(), 2_000);
         killChildren();
         vitest = await create(alone ? 1 : options.concurrency);
+        serial = alone;
       }
-      const batch = alone ? [...suspects] : pending;
+      // One worker isn't enough: Vitest replaces one that dies, and goes on to the next file.
+      const batch = alone ? [...suspects].slice(0, 1) : pending;
       const done = new Set<number>();
       inFlight.clear();
       finished = [];
@@ -542,7 +547,7 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
       if (done.size === 0 && died.length === 0 && (stuck === undefined || stuck.size === 0)) for (const index of left) unfinished.add(index);
       if (alone) for (const index of [...suspects]) if (done.has(index) || unfinished.has(index)) suspects.delete(index);
       pending = alone ? [] : left.filter((index) => !unfinished.has(index) && !suspects.has(index));
-      restart = true;
+      restart = stuck !== undefined || left.length > 0 || died.length > 0;
       if (pending.length > 0) {
         options.log(`a worker ${stuck === undefined ? "died" : "stopped responding"}; restarting Vitest for ${pending.length} remaining test file runs`);
       }
