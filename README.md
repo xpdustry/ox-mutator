@@ -108,7 +108,7 @@ const limit = count + 1; // ox-mutator-disable-line ArithmeticOperator
 | `EffectFailure` | `Effect.fail*`/`die*` → `Effect.void`; `yield* new MyError()` → `undefined` |
 | `EffectStep` | Drops standalone `yield* step` statements in `Effect.gen`/`Effect.fn` |
 | `EffectGuard` | `filterOr*` predicates → `() => true`; `when` ↔ `unless` (Effect 3) or `when` forced `true`/`false` (Effect 4) |
-| `EffectCombinator` | Drops piped `catch*`, `orElse*`, `tap*` (except log taps), `retry*`, `timeout*`, `ensuring`, `on*`, and custom `Effect.fn` pipeables |
+| `EffectCombinator` | Drops piped `catch*`, `orElse*`, `tap*` (except log taps), `retry*`, `timeout*`, `ensuring`, `on*`, and every other `Effect.fn`/`fnUntraced` pipeable, such as `Effect.uninterruptible` (except spans, annotations and `asVoid`) |
 | `EffectPredicate` | Swaps `Option.isSome` ↔ `isNone`, `Either.isRight` ↔ `isLeft`, `Exit.isSuccess` ↔ `isFailure`, `Result.isSuccess` ↔ `isFailure` |
 
 Logging calls (`console.*`, `Console.*`, `Effect.log*`, `Effect.annotate*`) and descriptive strings (error messages, spans, tags) are skipped automatically. The Effect mutators follow the file's Effect imports and adapt to your installed Effect version (3 or 4).

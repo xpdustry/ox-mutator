@@ -92,6 +92,34 @@ describe("Effect mutators", () => {
     ]);
   });
 
+  it("drop every pipeable of Effect.fn and Effect.fnUntraced, called or not, but those that only describe", () => {
+    const body = `
+      const a = Effect.fn("a")(function* () {}, Effect.uninterruptible, withRetries);
+      const b = Effect.fnUntraced(function* () {}, Effect.uninterruptible, Effect.scoped);
+      const c = Effect.fn({ self: this }, function* () {}, locks.exclusive);
+      const d = Effect.fn("d")(body, (effect, id) => locks.withLock(id, effect), Effect.provideService(Clock, clock));
+      const e = Effect.fn("e")(body, Effect.asVoid, (effect, id) => Effect.annotateLogs(effect, { id }), (effect, id) => effect.pipe(Effect.withSpan(id)));
+      const f = Effect.fn("f", options);
+      const g = Effect.fn("g", spanOptions());
+      const h = load.pipe(Effect.uninterruptible);
+      const i = Effect.fn(name, options)(function* () {}, function (effect) { return retried(effect); });
+      const j = Effect.fnUntraced(self, function* () {}, Effect.interruptible);
+      const k = Effect.fn(function* () {}, Effect.interruptible)(user, id);
+    `;
+    expect(only("EffectCombinator", body)).toEqual([
+      "EffectCombinator: Effect.uninterruptible -> (self) => self",
+      "EffectCombinator: withRetries -> (self) => self",
+      "EffectCombinator: Effect.uninterruptible -> (self) => self",
+      "EffectCombinator: Effect.scoped -> (self) => self",
+      "EffectCombinator: locks.exclusive -> (self) => self",
+      "EffectCombinator: (effect, id) => locks.withLock(id, effect) -> (self) => self",
+      "EffectCombinator: Effect.provideService(Clock, clock) -> (self) => self",
+      "EffectCombinator: function (effect) { return retried(effect); } -> (self) => self",
+      "EffectCombinator: Effect.interruptible -> (self) => self",
+      "EffectCombinator: Effect.interruptible -> (self) => self",
+    ]);
+  });
+
   it("swap Option, Either, Exit and Result predicates the installed Effect has", () => {
     const body = "f(Option.isSome(a), xs.filter(Option.isNone), Either.isRight(e), Exit.isSuccess(x), Result.isFailure(r));";
     expect(only("EffectPredicate", body, EFFECT_4)).toEqual([
