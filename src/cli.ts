@@ -25,7 +25,7 @@ Run:
                             Default: ${DEFAULT_TIMEOUT}.
       --timeout-factor <n>  Each mutant's tests may take n x their baseline time
                             (+500 ms, at least 1 s), up to --timeout. Default: ${DEFAULT_TIMEOUT_FACTOR}.
-  -j, --concurrency <n>     Vitest workers. Default: CPU count - 1.
+  -j, --concurrency <n>     Vitest workers. Default: CPU count - 1, fewer when memory is short.
       --ignore-static       Skip mutants reached while modules load.
       --isolate             Keep the project's isolate setting (slower, fresh modules per file).
       --no-effect           Skip the Effect mutators (EffectFailure, EffectStep, …).

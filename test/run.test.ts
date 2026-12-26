@@ -183,7 +183,7 @@ describe("runs against a Vitest project", () => {
   it("runs the rest after a restart, instead of reporting it as survived", async () => {
     const logs: string[] = [];
     const report = await mutate({ cwd: restart, mutate: ["src/gate.ts"], concurrency: 1, timeout: 1_000, typecheck: false, log: (message) => logs.push(message) });
-    expect(logs).toContain("a worker stopped responding; restarting Vitest for 1 remaining test file runs");
+    expect(logs).toContain("a worker stopped responding; restarting Vitest with 1 worker(s) for 1 remaining test file runs");
     expect(statuses(report)).toEqual({ "1:21 true -> false": "Timeout", "2:40 count + 1 -> count - 1": "Killed" });
   });
 
@@ -193,7 +193,10 @@ describe("runs against a Vitest project", () => {
   });
 
   it.each([1, 2])("reports a mutant whose worker dies as not run, and runs the others, with %i worker(s)", async (concurrency) => {
-    const report = await mutate({ cwd: restart, mutate: ["src/sums.ts"], testFiles: ["src/dying.test.ts"], concurrency, typecheck: false });
+    const logs: string[] = [];
+    const report = await mutate({ cwd: restart, mutate: ["src/sums.ts"], testFiles: ["src/dying.test.ts"], concurrency, typecheck: false, log: (message) => logs.push(message) });
+    // Half the workers from then on: what kills one is most often a lack of memory.
+    expect(logs.find((line) => line.startsWith("a worker died"))).toContain("restarting Vitest with 1 worker(s)");
     expect(report.mutants.map((mutant) => mutant.status)).toEqual(["NotRun", "Killed", "Killed"]);
     expect(report.summary).toMatchObject({ notRun: 1, killed: 2, survived: 0, score: 100 });
   });
