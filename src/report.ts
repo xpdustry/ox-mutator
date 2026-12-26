@@ -29,6 +29,8 @@ export interface Summary {
   readonly noCoverage: number;
   readonly ignored: number;
   readonly errors: number;
+  /** Mutants whose tests never finished: left out of the score, which says nothing about them. */
+  readonly notRun: number;
   /** Survivors the type checker rules out: left out of the score. */
   readonly compileErrors: number;
   readonly static: number;
@@ -80,6 +82,7 @@ const summarize = (results: ReadonlyArray<Result>): Summary => {
     noCoverage,
     ignored: count("Ignored"),
     errors: count("Error"),
+    notRun: count("NotRun"),
     compileErrors: count("CompileError"),
     static: results.filter((result) => result.static).length,
     score: percent(detected, detected + survived + noCoverage),
@@ -159,6 +162,7 @@ const STATUS_COLORS: Readonly<Record<ReportStatus, Parameters<typeof styleText>[
   NoCoverage: "yellow",
   Ignored: "gray",
   Error: "magenta",
+  NotRun: "magenta",
   CompileError: "gray",
   Pending: "gray",
 };
@@ -167,7 +171,7 @@ const STATUS_COLORS: Readonly<Record<ReportStatus, Parameters<typeof styleText>[
 export const formatHuman = (report: Report, all: boolean, color: boolean): string => {
   const paint = (style: Parameters<typeof styleText>[0], text: string) => (color ? styleText(style, text) : text);
   const lines: string[] = [];
-  const listed = all ? report.mutants : report.survivors;
+  const listed = all ? report.mutants : report.mutants.filter((mutant) => mutant.status === "NotRun" || report.survivors.includes(mutant));
   for (const mutant of listed) {
     const tag = paint(STATUS_COLORS[mutant.status], mutant.status.padEnd(10));
     const where = `${mutant.file}:${mutant.line}:${mutant.column}`;
@@ -195,6 +199,7 @@ export const formatHuman = (report: Report, all: boolean, color: boolean): strin
     `${summary.noCoverage} no coverage`,
     ...(summary.ignored > 0 ? [`${summary.ignored} ignored`] : []),
     ...(summary.errors > 0 ? [`${summary.errors} errors`] : []),
+    ...(summary.notRun > 0 ? [`${summary.notRun} not run`] : []),
     ...(summary.compileErrors > 0 ? [`${summary.compileErrors} don't compile`] : []),
     `${summary.static} static`,
   ];

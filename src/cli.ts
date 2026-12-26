@@ -21,7 +21,8 @@ Tests:
       --cwd <dir>           Directory to resolve paths from. Default: current directory.
 
 Run:
-      --timeout <ms>        Per-mutant timeout cap. Default: ${DEFAULT_TIMEOUT}.
+      --timeout <ms>        Per-mutant timeout cap, or twice the test's own time if longer.
+                            Default: ${DEFAULT_TIMEOUT}.
       --timeout-factor <n>  Each mutant's tests may take n x their baseline time
                             (+500 ms, at least 1 s), up to --timeout. Default: ${DEFAULT_TIMEOUT_FACTOR}.
   -j, --concurrency <n>     Vitest workers. Default: CPU count - 1.
@@ -41,7 +42,8 @@ Output:
       --min-score <pct>     Exit 1 when the mutation score is below this.
   -h, --help
 
-Exit codes: 0 done, 1 score below --min-score, 2 bad config or failing baseline tests.
+Exit codes: 0 done, 1 score below --min-score, 2 bad config, failing baseline tests
+or mutants whose tests never finished.
 Mutators: ${MUTATOR_NAMES.join(", ")}`;
 
 const list = (values: ReadonlyArray<string> | undefined): string[] =>
@@ -119,6 +121,10 @@ const main = async (): Promise<number> => {
   });
   const all = values.all === true || values["dry-run"] === true;
   process.stdout.write(`${json ? formatJson(report, all) : formatHuman(report, all, process.stdout.isTTY)}\n`);
+  if (report.summary.notRun > 0) {
+    log(`the tests of ${report.summary.notRun} mutants never finished, so the score leaves them out`);
+    return 2;
+  }
   if (minScore !== undefined && report.summary.score !== null && report.summary.score < minScore) {
     log(`mutation score ${report.summary.score}% is below --min-score ${minScore}%`);
     return 1;
