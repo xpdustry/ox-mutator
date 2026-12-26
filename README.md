@@ -54,7 +54,7 @@ ox-mutator --cwd packages/server -m src/lock.ts --min-score 90
 | `--cwd <dir>` | Working directory for resolving paths. |
 | `--timeout <ms>` | Maximum time per mutant in ms (default `10000`), or twice the test's own time without mutants if that is longer. |
 | `--timeout-factor <n>` | Multiplier on baseline test duration (default `5`). |
-| `-j, --concurrency <n>` | Number of Vitest workers (default CPU count − 1). |
+| `-j, --concurrency <n>` | Number of Vitest workers (default CPU count − 1, or fewer to leave each about 2 GB of the free memory, cgroup limits included). |
 | `--ignore-static` | Skip mutants executed while modules load. |
 | `--isolate` | Keep Vitest's `isolate` setting instead of sharing warm workers. |
 | `--mutators <names>` | Run only these mutators (comma-separated). |

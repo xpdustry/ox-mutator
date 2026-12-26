@@ -44,7 +44,7 @@ export interface RunnerOptions {
   readonly timeout: number;
   /** A mutant's test may take this many times its baseline duration (plus 500 ms, at least 1 s). */
   readonly timeoutFactor: number;
-  readonly concurrency?: number | undefined;
+  readonly concurrency: number;
   readonly ignoreStatic: boolean;
   readonly isolate: boolean;
   readonly log: (message: string) => void;
@@ -179,6 +179,17 @@ const outcomeOf = (module: TestModule): CopyOutcome => {
   return { state: ran > 0 ? "survived" : "empty" };
 };
 
+/** Why a worker died, from Vitest's error or its causes, if one did. Vitest 4 doesn't tell the signal. */
+const deathOf = (error: unknown): string | undefined => {
+  for (let cause = error; cause !== undefined && cause !== null; cause = (cause as { cause?: unknown }).cause) {
+    const match = /Worker exited unexpectedly(?: with (.*?) during)?/u.exec((cause as { message?: string }).message ?? "");
+    if (match === null) continue;
+    const how = match[1] === undefined ? "a worker died" : `a worker died with ${match[1]}`;
+    return `${how}${/SIGKILL|SIGABRT|code 134/u.test(match[1] ?? "SIGKILL") ? ", most likely out of memory (try fewer workers with --concurrency)" : ""}`;
+  }
+  return undefined;
+};
+
 /** Waits for `promise`, at most `ms`; the timer never keeps the process alive. */
 const atMost = async (promise: Promise<unknown>, ms: number): Promise<void> => {
   let timer: NodeJS.Timeout | undefined;
@@ -269,6 +280,7 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
     },
   });
 
+  let concurrency = options.concurrency;
   let progress = performance.now();
   /** The test files a worker has, by project and id, with when each last reported something. */
   const inFlight = new Map<string, { readonly moduleId: string; readonly at: number }>();
@@ -299,7 +311,7 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
   const wrapper = writeWrapperConfig(options.root, options.config);
   const removeWrapper = () => rmSync(wrapper.directory, { recursive: true, force: true });
   process.on("exit", removeWrapper);
-  const create = (workers = options.concurrency): Promise<Vitest> => {
+  const create = (workers = concurrency): Promise<Vitest> => {
     // A restart loads the config again: the closed Vitest's plugin instances may hold on to it.
     delete (globalThis as Record<symbol, unknown>)[CONFIGS_KEY];
     return createVitest(
@@ -320,7 +332,7 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
         cache: false,
         // A killed mutant is a failure: stopping at it would skip the tests of the others.
         bail: 0,
-        ...(workers === undefined ? {} : { maxWorkers: workers }),
+        maxWorkers: workers,
       },
       {},
     );
@@ -348,7 +360,7 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
     const baseline = await vitest.runTestSpecifications(baseSpecs);
     const failing: string[] = [];
     if (baseline.unhandledErrors.length > 0) {
-      failing.push(...baseline.unhandledErrors.map((error) => `unhandled error: ${(error as { message?: string }).message ?? String(error)}`));
+      failing.push(...baseline.unhandledErrors.map((error) => `unhandled error: ${deathOf(error) ?? (error as { message?: string }).message ?? String(error)}`));
     }
     /** Per base spec: its tests' coverage, and the points reached outside any test. */
     const coverage = new Map<TestSpecification, { tests: Map<string, Set<number>>; hooks: Set<number>; weight: Map<string, number> }>();
@@ -485,7 +497,7 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
       if (restart || alone !== serial) {
         await atMost(vitest.close(), 2_000);
         killChildren();
-        vitest = await create(alone ? 1 : options.concurrency);
+        vitest = await create(alone ? 1 : concurrency);
         serial = alone;
       }
       // One worker isn't enough: Vitest replaces one that dies, and goes on to the next file.
@@ -548,9 +560,13 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
       if (alone) for (const index of [...suspects]) if (done.has(index) || unfinished.has(index)) suspects.delete(index);
       pending = alone ? [] : left.filter((index) => !unfinished.has(index) && !suspects.has(index));
       restart = stuck !== undefined || left.length > 0 || died.length > 0;
-      if (pending.length > 0) {
-        options.log(`a worker ${stuck === undefined ? "died" : "stopped responding"}; restarting Vitest for ${pending.length} remaining test file runs`);
+      let why = "a worker stopped responding";
+      if (died.length > 0) {
+        why = result?.unhandledErrors.map(deathOf).find((death) => death !== undefined) ?? "a worker died";
+        concurrency = Math.max(1, Math.floor(concurrency / 2));
       }
+      if (pending.length > 0) options.log(`${why}; restarting Vitest with ${concurrency} worker(s) for ${pending.length} remaining test file runs`);
+      else if (died.length > 0) options.log(why);
     }
     if (unfinished.size > 0) options.log(`warning: ${unfinished.size} test file runs never finished, even when tried again`);
 

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
-import { availableParallelism } from "node:os";
 import { dirname, relative, resolve } from "pathe";
 
+import { defaultConcurrency } from "./concurrency.ts";
 import { changedSince } from "./diff.ts";
 import { loadEffectApi } from "./effect.ts";
 import { generateMutants, type Mutant } from "./generate.ts";
@@ -26,7 +26,7 @@ export interface MutateOptions {
   readonly timeout?: number | undefined;
   /** A mutant's test may take this many times its baseline duration (+500 ms, at least 1 s), up to `timeout`. */
   readonly timeoutFactor?: number | undefined;
-  /** Vitest workers; the project's `maxWorkers` when omitted. */
+  /** Vitest workers; as many as cores and free memory allow when omitted. */
   readonly concurrency?: number | undefined;
   readonly ignoreStatic?: boolean | undefined;
   /** Keep the project's `isolate` setting instead of sharing warm workers. */
@@ -95,9 +95,10 @@ export const mutate = async (options: MutateOptions): Promise<Report> => {
   if (testFiles.length === 0) {
     throw new ConfigError(`no tests found for ${[...sources.keys()].map((file) => relative(cwd, file)).join(", ")}: pass --testFiles`);
   }
-  log(`${mutants.length} mutants in ${sources.size} file(s), ${testFiles.length} test file(s)`);
+  const { workers, reason } = options.concurrency === undefined ? defaultConcurrency() : { workers: options.concurrency, reason: undefined };
+  const concurrency = Math.max(1, workers);
+  log(`${mutants.length} mutants in ${sources.size} file(s), ${testFiles.length} test file(s), ${concurrency} worker(s)${reason === undefined ? "" : ` (${reason})`}`);
 
-  const concurrency = options.concurrency ?? Math.max(1, availableParallelism() - 1);
   const typecheckOptions = { cwd: root, command: typeof options.typecheck === "string" ? options.typecheck : undefined, concurrency, log };
   // The batched type check starts now, beside the tests' startup and coverage: it covers every
   // mutant, as any may survive, but only survivors get its verdicts.
