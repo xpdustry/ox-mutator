@@ -198,6 +198,27 @@ describe("runs against a Vitest project", () => {
     expect(report.summary).toMatchObject({ notRun: 1, killed: 2, survived: 0, score: 100 });
   });
 
+  it("tells a mutant whose worker dies from one that hangs beside it", async () => {
+    const report = await mutate({ cwd: restart, mutate: ["src/gate.ts:1", "src/sums.ts:1"], testFiles: ["src/gate.test.ts", "src/dying.test.ts"], concurrency: 2, timeout: 1_000, typecheck: false });
+    expect(report.mutants.map((mutant) => [mutant.replacement, mutant.status])).toEqual([["false", "Timeout"], ["a - b", "NotRun"]]);
+  });
+
+  it("keeps the unhandled errors of a run that stalls", async () => {
+    const report = await mutate({ cwd: restart, mutate: ["src/gate.ts:1", "src/sums.ts:1"], testFiles: ["src/gate.test.ts", "src/rejecting.test.ts"], concurrency: 2, timeout: 1_000, typecheck: false });
+    expect(report.mutants.map((mutant) => [mutant.replacement, mutant.status])).toEqual([["false", "Timeout"], ["a - b", "Killed"]]);
+  });
+
+  it("measures a slow test in each project that runs it", async () => {
+    const report = await mutate({ cwd: restart, config: "vitest.projects.config.ts", mutate: ["src/sums.ts:1"], testFiles: ["src/busy.test.ts"], concurrency: 2, timeout: 1_000, typecheck: false });
+    // The test accepts any number: a timeout would be a false one.
+    expect(report.mutants.map((mutant) => mutant.status)).toEqual(["Survived"]);
+  });
+
+  it("exits after a hang in a project that runs its tests in threads", async () => {
+    const { stdout } = await promisify(execFile)(process.execPath, [cli, "--cwd", restart, "-c", "vitest.threads.config.ts", "-m", "src/gate.ts:1", "--timeout", "1000", "--no-typecheck", "--json"], { timeout: 15_000 });
+    expect(JSON.parse(stdout).summary.timeout).toBe(1);
+  }, 20_000);
+
   it("exits 2 when some mutants weren't run", async () => {
     const died = promisify(execFile)(process.execPath, [cli, "--cwd", restart, "-m", "src/sums.ts", "-t", "src/dying.test.ts", "--no-typecheck"]);
     await expect(died).rejects.toMatchObject({ code: 2, stdout: expect.stringContaining("NotRun     src/sums.ts:1") });

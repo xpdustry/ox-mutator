@@ -108,6 +108,9 @@ export const oxMutatorPlugin = (options: PluginOptions): Plugin => {
     configureVitest({ project }) {
       project.config.testTimeout = options.timeout;
       project.config.fsModuleCache = false;
+      // A worker stuck in a sync loop can only be killed as a process.
+      if (project.config.pool === "threads") project.config.pool = "forks";
+      if (project.config.pool === "vmThreads") project.config.pool = "vmForks";
       if (!options.isolate) project.config.isolate = false;
     },
   };

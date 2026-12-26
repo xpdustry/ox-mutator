@@ -270,15 +270,16 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
   });
 
   let progress = performance.now();
-  /** The test files a worker has, by id, with when each last reported something. */
-  const inFlight = new Map<string, number>();
+  /** The test files a worker has, by project and id, with when each last reported something. */
+  const inFlight = new Map<string, { readonly moduleId: string; readonly at: number }>();
+  const keyOf = (module: TestModule): string => `${module.project.name} ${module.moduleId}`;
   /** The longest a test file went without reporting anything, importing its modules included. */
   let quiet = 0;
   let finished: TestModule[] = [];
   const report = (module: TestModule): void => {
     progress = performance.now();
-    quiet = Math.max(quiet, progress - (inFlight.get(module.moduleId) ?? progress));
-    inFlight.set(module.moduleId, progress);
+    quiet = Math.max(quiet, progress - (inFlight.get(keyOf(module))?.at ?? progress));
+    inFlight.set(keyOf(module), { moduleId: module.moduleId, at: progress });
   };
   const reporter = {
     // Before the file is imported, which may be what hangs.
@@ -288,7 +289,7 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
     onTestCaseResult: (test: TestCase) => report(test.module),
     onTestModuleEnd(module: TestModule) {
       report(module);
-      inFlight.delete(module.moduleId);
+      inFlight.delete(keyOf(module));
       finished.push(module);
     },
   };
@@ -298,7 +299,7 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
   const wrapper = writeWrapperConfig(options.root, options.config);
   const removeWrapper = () => rmSync(wrapper.directory, { recursive: true, force: true });
   process.on("exit", removeWrapper);
-  const create = (): Promise<Vitest> => {
+  const create = (workers = options.concurrency): Promise<Vitest> => {
     // A restart loads the config again: the closed Vitest's plugin instances may hold on to it.
     delete (globalThis as Record<symbol, unknown>)[CONFIGS_KEY];
     return createVitest(
@@ -317,7 +318,7 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
         // on disk and keep no results cache.
         fsModuleCache: false,
         cache: false,
-        ...(options.concurrency === undefined ? {} : { maxWorkers: options.concurrency }),
+        ...(workers === undefined ? {} : { maxWorkers: workers }),
       },
       {},
     );
@@ -465,27 +466,41 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
       outcomes.set(copy.mutantId, [...(outcomes.get(copy.mutantId) ?? []), outcome]);
     };
     let pending = copies.map((_, index) => index).sort((one, other) => (copies[other]?.weight ?? 0) - (copies[one]?.weight ?? 0));
+    let restart = false;
     /** The copies whose worker died while running them. */
     const crashed = new Set<number>();
     /** The copies given up on. */
     const unfinished = new Set<number>();
-    while (pending.length > 0) {
-      const batch = pending;
+    /**
+     * The copies in flight together when a run stalled: some may hang, and others have lost their
+     * worker, which Vitest only tells once the run ends. They run last, one at a time.
+     */
+    const suspects = new Set<number>();
+    while (pending.length > 0 || suspects.size > 0) {
+      const alone = pending.length === 0;
+      if (alone) options.log(`running ${suspects.size} test file runs again, one at a time`);
+      if (alone || restart) {
+        await atMost(vitest.close(), 2_000);
+        killChildren();
+        vitest = await create(alone ? 1 : options.concurrency);
+      }
+      const batch = alone ? [...suspects] : pending;
       const done = new Set<number>();
       inFlight.clear();
       finished = [];
       progress = performance.now();
       /** The copies that were running when the run stalled, if it did. */
-      let stuck: ReadonlySet<string> | undefined;
+      let stuck: ReadonlySet<number> | undefined;
+      const inFlightCopies = (): number[] => [...inFlight.values()].map(({ moduleId }) => copyIndexOf(moduleId)).filter((index) => index !== undefined);
       const run = vitest.runTestSpecifications(batch.map(specOf));
       const result = await new Promise<Awaited<typeof run> | undefined>((resolve) => {
         const watchdog = setInterval(() => {
-          if (stuck === undefined && performance.now() - progress > stall) {
-            // A sync loop never answers a cancel: kill the workers, then give the run a moment to settle.
-            stuck = new Set(inFlight.keys());
-            killChildren();
-            setTimeout(() => resolve(undefined), 3_000).unref();
-          }
+          if (performance.now() - progress <= stall) return;
+          // A sync loop never answers a cancel: kill the workers, then give the run a moment to settle.
+          clearInterval(watchdog);
+          stuck = new Set(inFlightCopies());
+          killChildren();
+          setTimeout(() => resolve(undefined), 3_000).unref();
         }, 100);
         run.then(resolve, () => resolve(undefined)).finally(() => clearInterval(watchdog));
       });
@@ -498,44 +513,39 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
             `prepare ${sum("prepareDuration")}ms, collect ${sum("collectDuration")}ms, setup ${sum("setupDuration")}ms`,
         );
       }
-      // The copies running when the run stalled timed out.
-      for (const moduleId of stuck ?? []) {
-        const index = copyIndexOf(moduleId);
-        if (index === undefined) continue;
+      if (stuck !== undefined && stuck.size > 1) for (const index of stuck) suspects.add(index);
+      // The only copy running when the run stalled timed out.
+      else for (const index of stuck ?? []) {
         done.add(index);
         record(index, { state: "timeout", killedBy: "(worker stopped responding)" });
       }
       // A run that didn't settle still told which files finished.
       for (const module of result?.testModules ?? finished) {
         const index = copyIndexOf(module.moduleId);
-        if (index === undefined || done.has(index) || stuck?.has(module.moduleId) === true) continue;
+        if (index === undefined || done.has(index) || stuck?.has(index) === true) continue;
         if (module.state() === "pending" || module.state() === "queued") continue;
         if (stuck !== undefined && module.errors().length > 0) continue; // killed alongside: run again
         done.add(index);
         record(index, outcomeOf(module));
       }
-      for (const error of result?.unhandledErrors ?? []) {
+      for (const error of result?.unhandledErrors ?? vitest.state.getUnhandledErrors()) {
         const path = (error as { VITEST_TEST_PATH?: unknown }).VITEST_TEST_PATH;
         const index = typeof path === "string" ? copyIndexOf(path) : undefined;
-        if (index !== undefined && stuck === undefined) record(index, { state: "killed", killedBy: `(unhandled) ${(error as { message?: string }).message ?? ""}` });
+        if (index !== undefined) record(index, { state: "killed", killedBy: `(unhandled) ${(error as { message?: string }).message ?? ""}` });
       }
-      const left = batch.filter((index) => !done.has(index));
-      if (left.length === 0) break;
       // A worker that died takes the test files it had yet to run with it. The one it was running
       // gets a second try, then no more.
-      const died = stuck === undefined ? [...inFlight.keys()].map(copyIndexOf).filter((index) => index !== undefined) : [];
+      const died = stuck === undefined ? inFlightCopies().filter((index) => !done.has(index)) : [];
       for (const index of died) (crashed.has(index) ? unfinished : crashed).add(index);
-      pending = left.filter((index) => !unfinished.has(index));
+      const left = batch.filter((index) => !done.has(index) && !unfinished.has(index));
       // Nothing settled and nothing to blame: another round would go the same way.
-      if (done.size === 0 && died.length === 0) {
-        for (const index of pending) unfinished.add(index);
-        pending = [];
+      if (done.size === 0 && died.length === 0 && (stuck === undefined || stuck.size === 0)) for (const index of left) unfinished.add(index);
+      if (alone) for (const index of [...suspects]) if (done.has(index) || unfinished.has(index)) suspects.delete(index);
+      pending = alone ? [] : left.filter((index) => !unfinished.has(index) && !suspects.has(index));
+      restart = true;
+      if (pending.length > 0) {
+        options.log(`a worker ${stuck === undefined ? "died" : "stopped responding"}; restarting Vitest for ${pending.length} remaining test file runs`);
       }
-      if (pending.length === 0) break;
-      options.log(`a worker ${stuck === undefined ? "died" : "stopped responding"}; restarting Vitest for ${pending.length} remaining test file runs`);
-      await atMost(vitest.close(), 2_000);
-      killChildren();
-      vitest = await create();
     }
     if (unfinished.size > 0) options.log(`warning: ${unfinished.size} test file runs never finished, even when tried again`);
 
