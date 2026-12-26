@@ -61,7 +61,7 @@ ox-mutator --cwd packages/server -m src/lock.ts --min-score 90
 | `--exclude-mutators <names>` | Skip these mutators (comma-separated). |
 | `--no-effect` | Skip the Effect mutators. |
 | `--no-typecheck` | Skip type checking survivors. |
-| `--typecheck-cmd <cmd>` | Type checker command (default `tsrs`, `tsgo`, or `tsc` from `node_modules/.bin`). |
+| `--typecheck-cmd <cmd>` | Type checker command (default: the first of `tsrs`, `tsgo` and `tsc` in a `node_modules/.bin`, the nearest one). |
 | `--dry-run` | List generated mutants without running tests. |
 | `--json` | Print the report as JSON. |
 | `--all` | Include every mutant in output, not only survivors. |
@@ -158,7 +158,7 @@ Pass `--json` for a machine-readable report (add `--all` to include every mutant
 - **Shared workers by default.** Test files run with `isolate: false` for speed; if your tests expect fresh module state per file, pass `--isolate`.
 - **Sequential per-test coverage.** `describe.concurrent` can blur which tests cover a mutant.
 - **Code run in setup files.** Mutants only activate after Vitest setup files finish, so module-level code executed during setup files is not mutated.
-- **Survivor type checking.** Requires a git repository, a `tsconfig.json`, and `tsrs`, `tsgo`, or `tsc` in `node_modules/.bin` (or `--typecheck-cmd`); otherwise type checking is skipped.
+- **Survivor type checking.** Requires a git repository, a `tsconfig.json`, and `tsrs`, `tsgo`, or `tsc` in `node_modules/.bin` (or `--typecheck-cmd`); otherwise type checking is skipped. So is a project that has type errors without mutants.
 
 ## Development
 
