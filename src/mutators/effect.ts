@@ -35,6 +35,23 @@ const isTraced = (callee: Node, context: NodeContext): boolean => {
   return member?.module === "Effect" && TRACED.has(member.name);
 };
 
+/**
+ * Where the body is in `Effect.fn("name")(body, ...pipeables)`, `Effect.fn(body, ...pipeables)` or
+ * `Effect.fn({ self: this }, body, ...pipeables)`. `Effect.fn("name", options)` has none.
+ */
+const bodyIndex = (call: CallExpression, context: NodeContext): number => {
+  const generatorIn = ({ arguments: given }: CallExpression) => given.findIndex((argument) => argument.type === "FunctionExpression" && argument.generator);
+  const generator = generatorIn(call);
+  if (generator !== -1) return generator;
+  // `Effect.fn(body)(user, id)` calls the function; `Effect.fn(name, options)(body)` makes one.
+  if (call.callee.type === "CallExpression" && generatorIn(call.callee) !== -1) return call.arguments.length;
+  const outer = context.ancestors.at(-2);
+  if (outer?.type === "CallExpression" && outer.callee === call) return call.arguments.length;
+  const [first] = call.arguments;
+  if (first?.type === "Literal" || first?.type === "TemplateLiteral") return call.arguments.length;
+  return first?.type === "ObjectExpression" ? 1 : 0;
+};
+
 /** Whether `call` is a pipeable step: an argument of `.pipe(…)`, `pipe(x, …)` or `Effect.fn(…)(body, …)`. */
 const isPipeable = (call: Node, context: NodeContext): boolean => {
   const parent = context.parent;
@@ -44,8 +61,7 @@ const isPipeable = (call: Node, context: NodeContext): boolean => {
   const callee = parent.callee;
   if (callee.type === "MemberExpression" && !callee.computed && callee.property.type === "Identifier" && callee.property.name === "pipe") return true;
   if (callee.type === "Identifier" && context.effect.pipes.has(callee.name)) return index > 0;
-  // `Effect.fn("name")(body, ...pipeables)` and `Effect.fn(body, ...pipeables)`.
-  return index > 0 && isTraced(callee, context);
+  return isTraced(callee, context) && index > bodyIndex(parent, context);
 };
 
 /** The generator an `Effect.gen` or `Effect.fn` runs, when `node` sits directly in one. */
@@ -160,6 +176,19 @@ const COMBINATORS = new Set([
   "onInterrupt",
 ]);
 
+/** Pipeables of an `Effect.fn` whose loss shows in no behavior: names, annotations and a dropped value. */
+const DESCRIPTIVE = /^Effect\.(?:withSpan|withLogSpan|log\w*|annotate\w*|asVoid)$/u;
+
+/** A pipeable of an `Effect.fn`, by the function it is, calls or, as an arrow function, returns the call of. */
+const pipeableName = (node: Node, context: NodeContext): string => {
+  if (node.type === "ArrowFunctionExpression") return node.expression ? pipeableName(node.body, context) : "";
+  if (node.type !== "CallExpression") return calleeName(node, context) ?? "";
+  // `(effect, id) => effect.pipe(Effect.annotateLogs({ id }))` is its only step.
+  const [step] = node.arguments;
+  if (node.arguments.length === 1 && step !== undefined && calleeName(node.callee, context)?.endsWith(".pipe") === true) return pipeableName(step, context);
+  return calleeName(node.callee, context) ?? "";
+};
+
 /** A `tap` that only logs: `Effect.tap(() => Effect.log("…"))` or `Effect.tap(Effect.log)`. */
 const onlyLogs = (call: CallExpression, context: NodeContext): boolean => {
   const [first] = call.arguments;
@@ -170,18 +199,17 @@ const onlyLogs = (call: CallExpression, context: NodeContext): boolean => {
 
 export const effectCombinator: Mutator = {
   name: "EffectCombinator",
-  nodeTypes: ["CallExpression"],
+  nodeTypes: ["CallExpression", "MemberExpression", "Identifier", "ArrowFunctionExpression", "FunctionExpression"],
   mutate(node, context) {
-    if (node.type !== "CallExpression" || !isPipeable(node, context)) return [];
+    if (!isPipeable(node, context)) return [];
     const combinator = effectCall(node, context, COMBINATORS);
-    if (combinator !== undefined) {
+    if (node.type === "CallExpression" && combinator !== undefined) {
       return combinator.name.startsWith("tap") && onlyLogs(node, context) ? [] : [mutation("EffectCombinator", node, "(self) => self")];
     }
-    // Any other pipeable of an `Effect.fn`, such as a permission check, unless it only describes.
+    // Any other pipeable of an `Effect.fn`, such as a permission check or `Effect.uninterruptible`.
     const parent = context.parent;
     const traced = parent?.type === "CallExpression" && isTraced(parent.callee, context);
-    const name = calleeName(node.callee, context) ?? "";
-    if (!traced || isLoggingCall(node, context) || /^Effect\.(?:withSpan|withLogSpan|annotate\w*)$/u.test(name)) return [];
+    if (!traced || DESCRIPTIVE.test(pipeableName(node, context))) return [];
     return [mutation("EffectCombinator", node, "(self) => self")];
   },
 };
