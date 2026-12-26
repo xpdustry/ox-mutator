@@ -10,6 +10,7 @@ import { basename, delimiter, dirname, join, normalize, relative, resolve } from
 import { cloneOf, planClones, PROBE, unclone, type ClonePlan } from "./clones.ts";
 import type { Mutant } from "./generate.ts";
 import { killTree, WINDOWS } from "./processes.ts";
+import type { Progress } from "./progress.ts";
 
 /**
  * Type checks survivors, and only them: a survivor that doesn't compile is no test gap, since the
@@ -30,6 +31,7 @@ export interface TypecheckOptions {
   readonly command?: string | undefined;
   readonly concurrency: number;
   readonly log: (message: string) => void;
+  readonly onProgress?: ((progress: Progress) => void) | undefined;
 }
 
 export interface TypecheckResult {
@@ -433,6 +435,9 @@ export const startTypecheck = (candidates: ReadonlyArray<Mutant>, options: Typec
     const errors = new Map<number, string>();
     try {
       if (survivors.length === 0) return { errors, checker: label, checked: 0, runs, skipped: "no survivors" };
+      let settled = 0;
+      const settle = (count: number) => options.onProgress?.({ step: "survivors type checked", done: (settled += count), total: survivors.length });
+      settle(0);
       // Stopped for the tests, it runs again on what's left: the survivors, a smaller batch.
       const verdicts = (await batch.verdicts.catch(() => undefined)) ?? (await (batch = start(survivors, false)).verdicts);
       /** Survivors only a run of their own can judge: their exports changed, or they can't be cloned. */
@@ -448,6 +453,7 @@ export const startTypecheck = (candidates: ReadonlyArray<Mutant>, options: Typec
       if (outside > 0) options.log(`${outside} survivors are in no tsconfig project; not type checked`);
       debug(`${survivors.filter((mutant) => !isBroken(mutant)).length - outside - alone.length} survivors judged in one run, ${alone.length} need their own`);
 
+      settle(survivors.length - alone.length);
       // 2. A run per remaining survivor, on the whole project, warm from the first.
       // Each mirror pays a cold first check (an incremental build computes signatures on its first
       // change), so a second one helps, more mostly repeat that work.
@@ -469,7 +475,7 @@ export const startTypecheck = (candidates: ReadonlyArray<Mutant>, options: Typec
         return baseline;
       };
       const work = async (mirrored: string): Promise<void> => {
-        for (let mutant = alone.shift(); mutant !== undefined; mutant = alone.shift()) {
+        for (let mutant = alone.shift(); mutant !== undefined; mutant = alone.shift(), settle(1)) {
           if (isBroken(mutant)) continue;
           const project = projects.get(mutant.id) ?? "";
           const file = inMirror(mirrored, mutant.file);

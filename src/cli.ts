@@ -2,6 +2,7 @@ import { parseArgs } from "node:util";
 
 import { EFFECT_MUTATORS, isMutatorName, MUTATOR_NAMES, type MutatorName } from "./mutators/index.ts";
 import { DEFAULT_TIMEOUT, DEFAULT_TIMEOUT_FACTOR, mutate } from "./mutate.ts";
+import { showProgress } from "./progress.ts";
 import { formatHuman, formatJson } from "./report.ts";
 
 const USAGE = `Usage: ox-mutator [options]
@@ -101,7 +102,10 @@ const main = async (): Promise<number> => {
   if (values["no-effect"] === true) for (const name of EFFECT_MUTATORS) enabled.delete(name);
   const minScore = number("min-score", values["min-score"]);
   const json = values.json === true;
-  const log = (message: string) => process.stderr.write(`ox-mutator: ${message}\n`);
+  const progress = showProgress(process.stderr);
+  // Interrupted too: nothing of the line may stay in front of the prompt.
+  process.once("exit", progress.stop);
+  const { log } = progress;
 
   const report = await mutate({
     cwd: values.cwd,
@@ -118,7 +122,8 @@ const main = async (): Promise<number> => {
     dryRun: values["dry-run"] === true,
     typecheck: values["no-typecheck"] === true ? false : (values["typecheck-cmd"] ?? true),
     log,
-  });
+    onProgress: progress.update,
+  }).finally(progress.stop);
   const all = values.all === true || values["dry-run"] === true;
   process.stdout.write(`${json ? formatJson(report, all) : formatHuman(report, all, process.stdout.isTTY)}\n`);
   if (report.summary.notRun > 0) {

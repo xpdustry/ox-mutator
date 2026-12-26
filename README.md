@@ -68,6 +68,8 @@ ox-mutator --cwd packages/server -m src/lock.ts --min-score 90
 | `--min-score <pct>` | Exit with code `1` if the mutation score is below this percentage. |
 | `-h, --help` | Print help. |
 
+Progress goes to stderr: one updating line on a terminal, a line every 30 seconds elsewhere. The report alone goes to stdout.
+
 ### Exit codes
 
 - `0` — Run completed (and met `--min-score`, if set).
