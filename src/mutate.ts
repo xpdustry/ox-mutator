@@ -6,6 +6,7 @@ import { changedSince } from "./diff.ts";
 import { loadEffectApi } from "./effect.ts";
 import { generateMutants, type Mutant } from "./generate.ts";
 import type { MutatorName } from "./mutators/index.ts";
+import type { Progress } from "./progress.ts";
 import { buildReport, type Report } from "./report.ts";
 import { discoverTestFiles, findConfig, intersectChanges, resolveTestFiles, selectFiles, type Selection } from "./select.ts";
 import { startTypecheck } from "./typecheck.ts";
@@ -37,6 +38,8 @@ export interface MutateOptions {
   /** Only list the mutants, without running tests. */
   readonly dryRun?: boolean | undefined;
   readonly log?: ((message: string) => void) | undefined;
+  /** Called as test files finish, and as survivors are type checked. */
+  readonly onProgress?: ((progress: Progress) => void) | undefined;
 }
 
 export const DEFAULT_TIMEOUT = 10_000;
@@ -99,7 +102,7 @@ export const mutate = async (options: MutateOptions): Promise<Report> => {
   const concurrency = Math.max(1, workers);
   log(`${mutants.length} mutants in ${sources.size} file(s), ${testFiles.length} test file(s), ${concurrency} worker(s)${reason === undefined ? "" : ` (${reason})`}`);
 
-  const typecheckOptions = { cwd: root, command: typeof options.typecheck === "string" ? options.typecheck : undefined, concurrency, log };
+  const typecheckOptions = { cwd: root, command: typeof options.typecheck === "string" ? options.typecheck : undefined, concurrency, log, onProgress: options.onProgress };
   // The batched type check starts now, beside the tests' startup and coverage: it covers every
   // mutant, as any may survive, but only survivors get its verdicts.
   const typecheck = options.typecheck === false ? undefined : startTypecheck(mutants, typecheckOptions);
@@ -118,6 +121,7 @@ export const mutate = async (options: MutateOptions): Promise<Report> => {
       isolate: options.isolate ?? false,
       log,
       onMutating: () => typecheck?.makeRoom(),
+      onProgress: options.onProgress,
     });
   } catch (error) {
     await typecheck?.dispose();

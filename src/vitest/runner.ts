@@ -9,6 +9,7 @@ import type { TestCase, TestModule, TestSpecification, Vitest } from "vitest/nod
 import type { Mutant } from "../generate.ts";
 import { instrument } from "../instrument.ts";
 import { killChildren } from "../processes.ts";
+import type { Progress } from "../progress.ts";
 import { oxMutatorPlugin, type Copy } from "./plugin.ts";
 import { projectsFor } from "./projects.ts";
 import { COPY_PARAM, META_KEY, TIMEOUT_MESSAGE, type CoverageMeta, type FileCoverageMeta } from "./protocol.ts";
@@ -50,6 +51,7 @@ export interface RunnerOptions {
   readonly log: (message: string) => void;
   /** Called as the mutants' tests start, after the coverage pass. */
   readonly onMutating?: (() => void) | undefined;
+  readonly onProgress?: ((progress: Progress) => void) | undefined;
 }
 
 export interface RunnerResult {
@@ -303,7 +305,17 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
       report(module);
       inFlight.delete(keyOf(module));
       finished.push(module);
+      tell();
     },
+  };
+  /** The step under way, and what was done of it before this round. */
+  let step = { step: "tests without mutants", before: 0, total: 0 };
+  let told = "";
+  const tell = (): void => {
+    const done = Math.min(step.total, step.before + finished.length);
+    if (told === `${step.step} ${done}`) return;
+    told = `${step.step} ${done}`;
+    options.onProgress?.({ step: step.step, done, total: step.total });
   };
 
   (globalThis as Record<symbol, unknown>)[PLUGIN_KEY] = plugin;
@@ -357,6 +369,8 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
 
     // 1. Coverage pass.
     const coverageStarted = performance.now();
+    step = { ...step, total: baseSpecs.length };
+    tell();
     const baseline = await vitest.runTestSpecifications(baseSpecs);
     const failing: string[] = [];
     if (baseline.unhandledErrors.length > 0) {
@@ -505,6 +519,8 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
       const done = new Set<number>();
       inFlight.clear();
       finished = [];
+      step = { step: "test files with mutants", before: copies.length - pending.length - suspects.size, total: copies.length };
+      tell();
       progress = performance.now();
       /** The copies that were running when the run stalled, if it did. */
       let stuck: ReadonlySet<number> | undefined;
@@ -559,6 +575,9 @@ export const runMutants = async (options: RunnerOptions): Promise<RunnerResult> 
       if (done.size === 0 && died.length === 0 && (stuck === undefined || stuck.size === 0)) for (const index of left) unfinished.add(index);
       if (alone) for (const index of [...suspects]) if (done.has(index) || unfinished.has(index)) suspects.delete(index);
       pending = alone ? [] : left.filter((index) => !unfinished.has(index) && !suspects.has(index));
+      finished = [];
+      step = { ...step, before: copies.length - pending.length - suspects.size };
+      tell();
       restart = stuck !== undefined || left.length > 0 || died.length > 0;
       let why = "a worker stopped responding";
       if (died.length > 0) {

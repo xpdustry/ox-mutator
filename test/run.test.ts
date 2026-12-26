@@ -123,6 +123,18 @@ describe("runs against a Vitest project", () => {
     expect(statuses(report)["13:48 title.trim() -> title"]).toBe("Killed");
   });
 
+  it("tells how far each step is", async () => {
+    const steps: string[] = [];
+    await mutate({ cwd: basic, mutate: ["src/math.ts:13"], onProgress: ({ step, done, total }) => steps.push(`${step} ${done}/${total}`) });
+    expect(steps).toEqual([
+      "tests without mutants 0/1",
+      "tests without mutants 1/1",
+      "test files with mutants 0/2",
+      "test files with mutants 1/2",
+      "test files with mutants 2/2",
+    ]);
+  });
+
   it("honors --testFiles instead of discovering tests", async () => {
     const report = await mutate({ cwd: basic, mutate: ["src/math.ts"], testFiles: ["src/weak.test.ts"] });
     expect(report.testFiles).toEqual(["src/weak.test.ts"]);
@@ -202,8 +214,10 @@ describe("runs against a Vitest project", () => {
   });
 
   it.each([[2, false], [1, true]])("tells a mutant whose worker dies from one that hangs beside it, with %i worker(s) and isolate %s", async (concurrency, isolate) => {
-    const report = await mutate({ cwd: restart, mutate: ["src/gate.ts:1", "src/sums.ts:1"], testFiles: ["src/gate.test.ts", "src/dying.test.ts"], concurrency, isolate, timeout: 1_000, typecheck: false });
+    const done: string[] = [];
+    const report = await mutate({ cwd: restart, mutate: ["src/gate.ts:1", "src/sums.ts:1"], testFiles: ["src/gate.test.ts", "src/dying.test.ts"], concurrency, isolate, timeout: 1_000, typecheck: false, onProgress: (progress) => done.push(`${progress.done}/${progress.total}`) });
     expect(report.mutants.map((mutant) => [mutant.replacement, mutant.status])).toEqual([["false", "Timeout"], ["a - b", "NotRun"]]);
+    expect(done.at(-1)).toBe("2/2");
   });
 
   it("keeps the unhandled errors of a run that stalls", async () => {
